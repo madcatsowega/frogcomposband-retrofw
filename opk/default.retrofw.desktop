@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=FrogComposband
+Comment=Angband variant roguelike (7.1.salmiak)
+Exec=frogcomposband.sh
+Terminal=false
+Type=Application
+StartupNotify=true
+Icon=frog
+Categories=games;
