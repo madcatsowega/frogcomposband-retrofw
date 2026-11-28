@@ -80,13 +80,15 @@ static const char *zoom_names[ZOOM_COUNT] = {
 
 /* Special menu command codes */
 #define ACT_HELP       0
-#define ACT_COMPASS   (-1)
 #define ACT_VIEW      (-2)
 #define ACT_ZOOM      (-3)
 #define ACT_SFX       (-4)
 #define ACT_AUTOEXP   (-5)
 #define ACT_OVERMAP   (-6)
 #define ACT_REST_FULL (-7)
+
+/* Exported from src/obj_prompt.c so tiles yield cleanly to Unified Gear */
+extern bool rf_obj_prompt_active;
 
 /* ========================================================================= */
 /* Overlay UI State                                                          */
@@ -97,7 +99,6 @@ typedef enum {
     RF_UI_CMD,
     RF_UI_ACTION,
     RF_UI_MAGIC,
-    RF_UI_COMPASS,
     RF_UI_SYS,
     RF_UI_HELP,
     RF_UI_OVERMAP,
@@ -205,14 +206,9 @@ static int  prev_mon_fy[1024];
 static int  prev_track_dun = -999;
 
 /* ========================================================================= */
-/* Hold-L / Hold-R / Hold-Y Wheel / D-pad Chording / Auto-Explore State      */
+/* Hold-L / Hold-R / Hold-Y Wheel / Auto-Explore State                       */
 /* ========================================================================= */
-#define RF_CHORD_MS      35
-#define RF_WHEEL_HOLD_MS 220
-
-static SDL_Keycode rf_pending_dpad = SDLK_UNKNOWN;
-static Uint32 rf_pending_ms = 0;
-static Uint32 rf_last_chord_ms = 0;
+#define RF_WHEEL_HOLD_MS 200
 
 static int rf_l_down = 0, rf_l_used = 0;
 static int rf_r_down = 0, rf_r_used = 0;
@@ -223,7 +219,6 @@ static int rf_osk_r = 2, rf_osk_c = 5;
 static bool rf_osk_shift = FALSE;
 static int rf_cmd_sel = 0, rf_cmd_page = 0;
 static int rf_list_sel = 0;
-static int rf_comp_r = 1, rf_comp_c = 1;
 
 /* Overhead Map Tap-to-Travel cursor */
 static int omap_cx = 0, omap_cy = 0;
@@ -974,13 +969,16 @@ static int current_dcss_biome(void)
     }
 }
 
-static bool rf_menu_context(void)
+/* True when an in-core full-screen text menu / birth / shop / gear screen is open.
+ * NOTE: Does NOT check !inkey_flag! inkey_flag is FALSE during every move/turn redraw. */
+static bool rf_in_text_screen(void)
 {
     if (birth_hack) return TRUE;
-    if (!character_generated) return TRUE;
+    if (!character_generated || !character_dungeon) return TRUE;
     if (character_icky) return TRUE;
     if (screen_is_saved()) return TRUE;
-    if (!inkey_flag) return TRUE;
+    if (rf_obj_prompt_active) return TRUE;
+    if (p_ptr->wild_mode) return TRUE;
     return FALSE;
 }
 
@@ -1001,6 +999,25 @@ static void extract_term_row(int row, char *out, int max_len)
     out[n] = '\0';
 }
 
+/* Scan FrogComposband's 3-line message header (rows 0..2) into one clean string */
+static void extract_msg_area(char *out, int max_len)
+{
+    int r, pos = 0;
+    char line[96];
+    out[0] = '\0';
+    for (r = 0; r < 3; r++)
+    {
+        extract_term_row(r, line, sizeof(line));
+        if (line[0])
+        {
+            if (pos > 0 && pos < max_len - 2) out[pos++] = ' ';
+            my_strcpy(out + pos, line, max_len - pos);
+            pos = (int)strlen(out);
+            if (pos >= max_len - 1) break;
+        }
+    }
+}
+
 static int is_more_prompt(const char *s)
 {
     return (s && (strstr(s, "-more-") != NULL || strstr(s, "-More-") != NULL));
@@ -1012,27 +1029,14 @@ static int is_yn_prompt(const char *s)
                   strstr(s, "[y/N]") != NULL || strstr(s, "[y/n/k]") != NULL));
 }
 
-/* True when the live GC200 2.5D tile viewport should be shown */
+/* True when the live GC200 2.5D tile viewport should be shown.
+ * Stays active across movement, combat, running, auto-explore, targeting, and -more-! */
 static int is_map_graphical_active(void)
 {
-    char r0[96];
     if (rf_view == VIEW_ASCII) return 0;
     if (rf_view == VIEW_DCSS && !dcss_loaded) return 0;
     if (rf_view == VIEW_ABOLT && !abolt_loaded) return 0;
-    if (!character_generated || !character_dungeon || birth_hack) return 0;
-    if (p_ptr->wild_mode) return 0;
-    if (character_icky || screen_is_saved()) return 0;
-    if (!inkey_flag)
-    {
-        /* Keep the live tile map visible during -more-, [y/n], or look/target prompts! */
-        extract_term_row(0, r0, sizeof(r0));
-        if (is_more_prompt(r0) || is_yn_prompt(r0)) return 1;
-        if (strstr(r0, "Direction") || strstr(r0, "Target") ||
-            strstr(r0, "You see") || strstr(r0, "Open") || strstr(r0, "Close") ||
-            strstr(r0, "Disarm") || strstr(r0, "Tunnel") || strstr(r0, "Look"))
-            return 1;
-        return 0;
-    }
+    if (rf_in_text_screen()) return 0;
     return 1;
 }
 
@@ -1055,7 +1059,7 @@ static void get_smart_action(smart_act_t *act)
     int i;
 
     memset(act, 0, sizeof(*act));
-    extract_term_row(0, r0, sizeof(r0));
+    extract_msg_area(r0, sizeof(r0));
     if (is_more_prompt(r0))
     {
         my_strcpy(act->label, "A:More", sizeof(act->label));
@@ -1459,7 +1463,7 @@ static void auto_step_tick(void)
     int dx = 0, dy = 0;
 
     if (auto_mode == AUTO_NONE) return;
-    if (rf_ui != RF_UI_NONE || rf_menu_context() || !character_dungeon || p_ptr->wild_mode)
+    if (rf_ui != RF_UI_NONE || rf_in_text_screen() || !inkey_flag)
     {
         stop_auto_move();
         return;
@@ -1667,7 +1671,7 @@ static int resolve_dcss_obj(const object_type *o_ptr)
     if (!o_ptr) return 0;
     if (o_ptr->k_idx > 0 && o_ptr->k_idx < MAX_DCSS_KIND && dcss_kind_tile[o_ptr->k_idx] > 0)
         return dcss_kind_tile[o_ptr->k_idx];
-    if ((int)o_ptr->tval < MAX_DCSS_TVAL && dcss_tval_tile[o_ptr->tval] > 0)
+    if (dcss_tval_tile[o_ptr->tval] > 0)
         return dcss_tval_tile[o_ptr->tval];
     return dcss_ui_sword;
 }
@@ -1931,7 +1935,7 @@ static void render_hud(void)
     fill_rect(0, 0, RF_W, HUD_TOP_H, 12, 18, 28, 245);
     fill_rect(0, HUD_TOP_H - 2, RF_W, 2, 180, 145, 65, 220);
 
-    extract_term_row(0, r0, sizeof(r0));
+    extract_msg_area(r0, sizeof(r0));
     if (r0[0])
     {
         my_strcpy(msg, r0, sizeof(msg));
@@ -2023,13 +2027,12 @@ static const rf_key_t rf_osk_rows[4][11] = {
 typedef struct { char name[44]; int ch; bool ctrl; } rf_cmd_t;
 typedef struct { const char *title; const rf_cmd_t *cmds; int n; } rf_cmd_page_t;
 
-/* Decluttered Select: Explore & Hero Hub */
+/* Decluttered Select: Explore & Hero Hub (no 8-way compass) */
 static const rf_cmd_t rf_cmds_action[] = {
     { "Auto-Explore Level    (R+A)", ACT_AUTOEXP,   FALSE },
     { "Dungeon Map / Travel    (M)", ACT_OVERMAP,   FALSE },
     { "Rest until Healed      (R*)", ACT_REST_FULL, FALSE },
     { "Search Area             (s)", 's',           FALSE },
-    { "8-Way Step Compass         ", ACT_COMPASS,   FALSE },
     { "Character Sheet         (C)", 'C',           FALSE },
     { "Message Log          Ctrl-P", 'p',           TRUE  },
     { "Quest Status         Ctrl-Q", 'q',           TRUE  },
@@ -2294,40 +2297,12 @@ static void render_ui_overlay(void)
         return;
     }
 
-    if (rf_ui == RF_UI_COMPASS)
-    {
-        static const char *clab[3][3] = {
-            { "7 NW", "8  N", "9 NE" },
-            { "4  W", "Stay", "6  E" },
-            { "1 SW", "2  S", "3 SE" }
-        };
-        int cw = 76, ch = 56;
-        int pw = cw * 3 + 20, ph = ch * 3 + 74;
-        int lx = (RF_W - pw) / 2, ty = (RF_H - ph) / 2;
-        fill_rect(lx, ty, pw, ph, 12, 18, 30, 245);
-        draw_box(lx, ty, pw, ph, 210, 175, 80, 240);
-        hud_text_sm(lx + 12, ty + 8, 245, 225, 125, "8-WAY STEP COMPASS", 24);
-        for (i = 0; i < 3; i++)
-        {
-            for (j = 0; j < 3; j++)
-            {
-                int sel = (i == rf_comp_r && j == rf_comp_c);
-                int rx = lx + 10 + j * cw, ry = ty + 34 + i * ch;
-                fill_rect(rx, ry, cw - 6, ch - 6,
-                          sel ? 55 : 28, sel ? 115 : 38, sel ? 195 : 54, 255);
-                hud_text_sm(rx + 18, ry + 18, 255, 255, 255, clab[i][j], 6);
-            }
-        }
-        hud_text_sm(lx + 12, ty + ph - 26, 190, 205, 225, "A:Step  Y:Keep  B:Close", 30);
-        return;
-    }
-
     if (rf_ui == RF_UI_HELP)
     {
         static const char *lines[] = {
             "FROGCOMPOSBAND+ CONTROLS",
             "------------------------------------",
-            "D-pad        Move (8-way chord ok)",
+            "D-pad        Move (instant 8-way)",
             "Hold L+Pad   45-deg Diagonal Move",
             "Hold R+Pad   Auto-Run / Sprint",
             "Hold R + A   Auto-Explore Level",
@@ -2668,53 +2643,37 @@ static void rf_push_ctrl(int ch)
     else rf_push_char(ch);
 }
 
-static int rf_dpad_dir_bit(SDL_Keycode k)
+/* Exact ZAngband+-style instant 0-latency D-pad + Hold L 45-degree diagonals */
+static char compute_dpad_dir(SDL_Keycode k)
 {
-    if (k == SDLK_UP)    return 1;
-    if (k == SDLK_DOWN)  return 2;
-    if (k == SDLK_LEFT)  return 4;
-    if (k == SDLK_RIGHT) return 8;
-    return 0;
-}
+    const Uint8 *st = SDL_GetKeyboardState(NULL);
+    int up    = (k == SDLK_UP)    || (st && st[SDL_SCANCODE_UP]);
+    int down  = (k == SDLK_DOWN)  || (st && st[SDL_SCANCODE_DOWN]);
+    int left  = (k == SDLK_LEFT)  || (st && st[SDL_SCANCODE_LEFT]);
+    int right = (k == SDLK_RIGHT) || (st && st[SDL_SCANCODE_RIGHT]);
 
-static int rf_chord_char(int mask)
-{
-    if ((mask & 1) && (mask & 4)) return '7';
-    if ((mask & 1) && (mask & 8)) return '9';
-    if ((mask & 2) && (mask & 4)) return '1';
-    if ((mask & 2) && (mask & 8)) return '3';
-    if (mask & 1) return '8';
-    if (mask & 2) return '2';
-    if (mask & 4) return '4';
-    if (mask & 8) return '6';
-    return 0;
-}
+    /* 1. Direct simultaneous D-pad diagonals (0 ms latency) */
+    if (up && left)    return '7';
+    if (up && right)   return '9';
+    if (down && left)  return '1';
+    if (down && right) return '3';
 
-static void rf_flush_pending_dpad(void)
-{
-    int mask, ch;
-    const Uint8 *ks;
-    if (rf_pending_dpad == SDLK_UNKNOWN) return;
-    mask = rf_dpad_dir_bit(rf_pending_dpad);
-    rf_pending_dpad = SDLK_UNKNOWN;
-    ks = SDL_GetKeyboardState(NULL);
-    if (ks)
+    /* 2. Hold L + D-pad = 45-degree diagonal movement (ZAngband+ style) */
+    if (rf_l_down)
     {
-        if (mask & (1 | 2))
-        {
-            if (ks[SDL_SCANCODE_LEFT])  mask |= 4;
-            else if (ks[SDL_SCANCODE_RIGHT]) mask |= 8;
-        }
-        else if (mask & (4 | 8))
-        {
-            if (ks[SDL_SCANCODE_UP])    mask |= 1;
-            else if (ks[SDL_SCANCODE_DOWN])  mask |= 2;
-        }
+        rf_l_used = 1;
+        if (k == SDLK_UP)    return '7'; /* NW */
+        if (k == SDLK_RIGHT) return '9'; /* NE */
+        if (k == SDLK_DOWN)  return '3'; /* SE */
+        if (k == SDLK_LEFT)  return '1'; /* SW */
     }
-    if ((mask & (1 | 2)) && (mask & (4 | 8)))
-        rf_last_chord_ms = SDL_GetTicks();
-    ch = rf_chord_char(mask);
-    if (ch) rf_push_char(ch);
+
+    /* 3. Instant cardinal movement */
+    if (k == SDLK_UP)    return '8';
+    if (k == SDLK_DOWN)  return '2';
+    if (k == SDLK_LEFT)  return '4';
+    if (k == SDLK_RIGHT) return '6';
+    return 0;
 }
 
 static void rf_osk_activate(const rf_key_t *k)
@@ -2771,13 +2730,6 @@ static void rf_cmd_run(const rf_cmd_t *c)
         present_all();
         return;
     }
-    if (c->ch == ACT_COMPASS)
-    {
-        rf_ui = RF_UI_COMPASS;
-        rf_comp_r = 1; rf_comp_c = 1;
-        present_all();
-        return;
-    }
     if (c->ch == ACT_AUTOEXP)
     {
         present_all();
@@ -2809,40 +2761,43 @@ static bool rf_handle_keyup(SDL_Keycode sym)
 {
     if (sym == SDLK_TAB) /* L released */
     {
+        int was_down = rf_l_down;
         int was_used = rf_l_used;
         rf_l_down = 0; rf_l_used = 0;
-        if (!was_used)
+        if (was_down && !was_used)
         {
             rf_ui = (rf_ui == RF_UI_OSK) ? RF_UI_NONE : RF_UI_OSK;
-            present_all();
         }
-        else present_all();
+        present_all();
         return TRUE;
     }
     if (sym == SDLK_BACKSPACE) /* R released */
     {
+        int was_down = rf_r_down;
         int was_used = rf_r_used;
         rf_r_down = 0; rf_r_used = 0;
-        if (!was_used)
+        if (was_down && !was_used)
         {
             if (rf_ui == RF_UI_CMD) rf_ui = RF_UI_NONE;
             else { rf_ui = RF_UI_CMD; rf_cmd_sel = 0; }
-            present_all();
         }
-        else present_all();
+        present_all();
         return TRUE;
     }
     if (sym == SDLK_LSHIFT) /* Y released */
     {
-        int was_used = rf_y_used;
-        int was_wheel = rf_y_wheel_vis;
-        rf_y_down = 0; rf_y_used = 0; rf_y_wheel_vis = 0;
-        if (!was_used && !was_wheel)
+        if (rf_y_down)
         {
-            if (!rf_menu_context()) rf_push_char('i'); /* Unified Gear! */
-            else rf_push_char('*');
+            int was_used = rf_y_used;
+            int was_wheel = rf_y_wheel_vis;
+            rf_y_down = 0; rf_y_used = 0; rf_y_wheel_vis = 0;
+            if (!was_used && !was_wheel)
+            {
+                if (!rf_in_text_screen()) rf_push_char('i'); /* Unified Gear! */
+                else rf_push_char('*');
+            }
+            else present_all();
         }
-        else present_all();
         return TRUE;
     }
     return FALSE;
@@ -2850,7 +2805,7 @@ static bool rf_handle_keyup(SDL_Keycode sym)
 
 static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
 {
-    bool menu = rf_menu_context();
+    bool in_text = rf_in_text_screen();
     Uint32 now = SDL_GetTicks();
 
     /* Any button cancels active Auto-Explore / Auto-Travel cleanly */
@@ -2862,7 +2817,7 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
     }
 
     /* ---- Hold-Y Wheel Active ---- */
-    if (rf_y_down && rf_ui == RF_UI_NONE && !menu)
+    if (rf_y_down && rf_ui == RF_UI_NONE && !in_text)
     {
         if (key_sym == SDLK_UP || key_sym == SDLK_RIGHT || key_sym == SDLK_DOWN || key_sym == SDLK_LEFT)
         {
@@ -2900,15 +2855,8 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
             rf_ui = RF_UI_NONE; rf_l_down = 0; rf_l_used = 1;
             present_all(); return TRUE;
         }
-        if (menu && rf_ui == RF_UI_NONE)
-        {
-            /* In FrogComposband's v2.0 Gear/Shop menus, keep L as OSK toggle or tab?
-             * v2.0 used TAB directly for OSK globally — keep L tap = OSK! */
-            rf_l_down = 1; rf_l_used = 0;
-            return TRUE;
-        }
         rf_l_down = 1; rf_l_used = 0;
-        present_all();
+        if (!in_text) present_all();
         return TRUE;
     }
     if (key_sym == SDLK_BACKSPACE) /* R: Hold+D-pad = Auto-Run, Hold+A = Auto-Explore, Tap = Commands */
@@ -2926,12 +2874,12 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
             present_all(); return TRUE;
         }
         rf_r_down = 1; rf_r_used = 0;
-        present_all();
+        if (!in_text) present_all();
         return TRUE;
     }
-    if (key_sym == SDLK_LSHIFT) /* Y: Tap = Gear, Hold = Quick Wheel */
+    if (key_sym == SDLK_LSHIFT) /* Y: Tap = Unified Gear, Hold = Quick Wheel */
     {
-        if (rf_ui == RF_UI_NONE && !menu)
+        if (rf_ui == RF_UI_NONE && !in_text)
         {
             if (!is_repeat)
             {
@@ -3024,34 +2972,6 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         return TRUE;
     }
 
-    /* ---- Overlay: COMPASS ---- */
-    if (rf_ui == RF_UI_COMPASS)
-    {
-        static const char comp_ch[3][3] = {
-            { '7', '8', '9' },
-            { '4', ',', '6' },
-            { '1', '2', '3' }
-        };
-        if (key_sym == SDLK_UP)    { if (rf_comp_r > 0) rf_comp_r--; present_all(); return TRUE; }
-        if (key_sym == SDLK_DOWN)  { if (rf_comp_r < 2) rf_comp_r++; present_all(); return TRUE; }
-        if (key_sym == SDLK_LEFT)  { if (rf_comp_c > 0) rf_comp_c--; present_all(); return TRUE; }
-        if (key_sym == SDLK_RIGHT) { if (rf_comp_c < 2) rf_comp_c++; present_all(); return TRUE; }
-        if (key_sym == SDLK_LCTRL || key_sym == SDLK_RETURN)
-        {
-            char c = comp_ch[rf_comp_r][rf_comp_c];
-            rf_ui = RF_UI_NONE; present_all(); rf_push_char(c); return TRUE;
-        }
-        if (key_sym == SDLK_LSHIFT)
-        {
-            rf_push_char(comp_ch[rf_comp_r][rf_comp_c]); return TRUE;
-        }
-        if (key_sym == SDLK_LALT || key_sym == SDLK_ESCAPE || key_sym == SDLK_SPACE)
-        {
-            rf_ui = RF_UI_NONE; present_all(); return TRUE;
-        }
-        return TRUE;
-    }
-
     /* ---- Overlay: CMD / ACTION / MAGIC / SYS ---- */
     if (rf_ui == RF_UI_CMD || rf_ui == RF_UI_ACTION || rf_ui == RF_UI_MAGIC || rf_ui == RF_UI_SYS)
     {
@@ -3065,6 +2985,14 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
 
         if (key_sym == SDLK_UP)   { if (*psel > 0) (*psel)--; else *psel = n - 1; present_all(); return TRUE; }
         if (key_sym == SDLK_DOWN) { if (*psel < n - 1) (*psel)++; else *psel = 0; present_all(); return TRUE; }
+        if (rf_ui == RF_UI_SYS && (key_sym == SDLK_LEFT || key_sym == SDLK_RIGHT))
+        {
+            if (list[*psel].ch == ACT_VIEW || list[*psel].ch == ACT_ZOOM || list[*psel].ch == ACT_SFX)
+            {
+                rf_cmd_run(&list[*psel]);
+                return TRUE;
+            }
+        }
         if (rf_ui == RF_UI_CMD && key_sym == SDLK_LEFT)
         {
             rf_cmd_page = (rf_cmd_page + rf_cmd_npages - 1) % rf_cmd_npages;
@@ -3075,13 +3003,13 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
             rf_cmd_page = (rf_cmd_page + 1) % rf_cmd_npages;
             rf_cmd_sel = 0; present_all(); return TRUE;
         }
-        if (key_sym == SDLK_LCTRL || key_sym == SDLK_RETURN)
+        if (!is_repeat && (key_sym == SDLK_LCTRL || key_sym == SDLK_RETURN))
         {
             rf_cmd_run(&list[*psel]);
             return TRUE;
         }
-        if (key_sym == SDLK_LALT || key_sym == SDLK_ESCAPE ||
-            (rf_ui == RF_UI_MAGIC && key_sym == SDLK_SPACE))
+        if (!is_repeat && (key_sym == SDLK_LALT || key_sym == SDLK_ESCAPE ||
+            (rf_ui == RF_UI_MAGIC && key_sym == SDLK_SPACE)))
         {
             rf_ui = RF_UI_NONE; present_all(); return TRUE;
         }
@@ -3089,31 +3017,35 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
     }
 
     /* ---- No Overlay Active ---- */
-    if (!rf_dpad_dir_bit(key_sym) && rf_pending_dpad != SDLK_UNKNOWN)
-        rf_flush_pending_dpad();
 
-    /* Select: Explore & Hero Hub in dungeon; Escape in menus */
+    /* Select: Explore & Hero Hub in dungeon; Escape in text menus */
     if (key_sym == SDLK_ESCAPE)
     {
-        if (!menu && !is_repeat)
+        if (!in_text)
         {
-            rf_ui = RF_UI_ACTION;
-            rf_list_sel = 0;
-            present_all();
+            if (!is_repeat)
+            {
+                rf_ui = RF_UI_ACTION;
+                rf_list_sel = 0;
+                present_all();
+            }
             return TRUE;
         }
         rf_push_char(ESCAPE);
         return TRUE;
     }
 
-    /* Start: System & Display Menu in dungeon; Enter in menus */
+    /* Start: System & Display Menu in dungeon; Enter in text menus */
     if (key_sym == SDLK_RETURN)
     {
-        if (!menu && !is_repeat)
+        if (!in_text)
         {
-            rf_ui = RF_UI_SYS;
-            rf_list_sel = 0;
-            present_all();
+            if (!is_repeat)
+            {
+                rf_ui = RF_UI_SYS;
+                rf_list_sel = 0;
+                present_all();
+            }
             return TRUE;
         }
         rf_push_char('\r');
@@ -3121,86 +3053,50 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
     }
 
     /* Hold R + A = Zero-Oscillation BFS Auto-Explore! */
-    if (key_sym == SDLK_LCTRL && rf_r_down && !menu)
+    if (key_sym == SDLK_LCTRL && rf_r_down && !in_text)
     {
-        rf_r_used = 1;
-        start_auto_explore();
-        present_all();
+        if (!is_repeat)
+        {
+            rf_r_used = 1;
+            start_auto_explore();
+            present_all();
+        }
         return TRUE;
     }
 
-    /* D-pad Movement (Hold L = 45-deg Diagonal, Hold R = Auto-Run, or 35ms Chord) */
-    if (rf_dpad_dir_bit(key_sym))
+    /* Instant 0-latency D-pad Movement (ZAngband+ style: Hold L = 45-deg Diag, Hold R = Auto-Run) */
+    if (key_sym == SDLK_UP || key_sym == SDLK_DOWN || key_sym == SDLK_LEFT || key_sym == SDLK_RIGHT)
     {
-        int bit = rf_dpad_dir_bit(key_sym);
-        if (menu)
+        if (in_text)
         {
-            rf_push_char(rf_chord_char(bit));
+            char c = (key_sym == SDLK_UP) ? '8' : (key_sym == SDLK_DOWN) ? '2' :
+                     (key_sym == SDLK_LEFT) ? '4' : '6';
+            rf_push_char(c);
             return TRUE;
         }
-        if (rf_l_down)
         {
-            /* 45-degree clockwise diagonal remap: Up->NW(7), Right->NE(9), Down->SE(3), Left->SW(1) */
-            char dch = (bit == 1) ? '7' : (bit == 8) ? '9' : (bit == 2) ? '3' : '1';
-            rf_l_used = 1;
-            rf_push_char(dch);
-            return TRUE;
-        }
-        if (rf_r_down)
-        {
-            /* Auto-Run in chosen direction */
-            char dch = rf_chord_char(bit);
-            rf_r_used = 1;
-            rf_push_char('.');
-            rf_push_char(dch);
-            return TRUE;
-        }
-        /* Standard 8-way D-pad chording */
-        if (rf_pending_dpad != SDLK_UNKNOWN)
-        {
-            int pbit = rf_dpad_dir_bit(rf_pending_dpad);
-            if (((pbit & (1 | 2)) && (bit & (4 | 8))) || ((pbit & (4 | 8)) && (bit & (1 | 2))))
+            char dir = compute_dpad_dir(key_sym);
+            if (dir)
             {
-                rf_pending_dpad = SDLK_UNKNOWN;
-                rf_last_chord_ms = now;
-                rf_push_char(rf_chord_char(pbit | bit));
-                return TRUE;
-            }
-            rf_flush_pending_dpad();
-        }
-        {
-            const Uint8 *ks = SDL_GetKeyboardState(NULL);
-            int mask = bit;
-            if (ks)
-            {
-                if (bit & (1 | 2))
+                if (rf_r_down)
                 {
-                    if (ks[SDL_SCANCODE_LEFT]) mask |= 4;
-                    else if (ks[SDL_SCANCODE_RIGHT]) mask |= 8;
+                    rf_r_used = 1;
+                    rf_push_char('.');
+                    rf_push_char(dir);
                 }
                 else
                 {
-                    if (ks[SDL_SCANCODE_UP]) mask |= 1;
-                    else if (ks[SDL_SCANCODE_DOWN]) mask |= 2;
+                    rf_push_char(dir);
                 }
             }
-            if ((mask & (1 | 2)) && (mask & (4 | 8)))
-            {
-                rf_last_chord_ms = now;
-                rf_push_char(rf_chord_char(mask));
-                return TRUE;
-            }
         }
-        if (now - rf_last_chord_ms < 90) return TRUE;
-        rf_pending_dpad = key_sym;
-        rf_pending_ms = now;
         return TRUE;
     }
 
-    /* A: Smart Context Action in dungeon; Confirm/Yes/More in prompts/menus */
+    /* A: Smart Context Action in dungeon (incl. -more- and [y/n]); Confirm in text menus */
     if (key_sym == SDLK_LCTRL)
     {
-        if (!menu)
+        if (!in_text)
         {
             smart_act_t act;
             get_smart_action(&act);
@@ -3209,8 +3105,8 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         }
         else
         {
-            char r0[96];
-            extract_term_row(0, r0, sizeof(r0));
+            char r0[160];
+            extract_msg_area(r0, sizeof(r0));
             if (is_more_prompt(r0)) rf_push_char(' ');
             else if (is_yn_prompt(r0)) rf_push_char('y');
             else rf_push_char('\r');
@@ -3225,23 +3121,32 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         return TRUE;
     }
 
-    /* Y in menu context */
+    /* Y in text menu context */
     if (key_sym == SDLK_LSHIFT)
     {
         rf_push_char('*');
         return TRUE;
     }
 
-    /* X: Magic/Powers/Look in dungeon; '?' in menus */
+    /* X: Magic/Powers/Look in dungeon (or advance -more-); '?' in text menus */
     if (key_sym == SDLK_SPACE)
     {
-        if (!menu && !is_repeat)
+        if (!in_text)
         {
-            rf_ui = RF_UI_MAGIC;
-            rf_list_sel = 0;
-            present_all();
+            char r0[160];
+            extract_msg_area(r0, sizeof(r0));
+            if (is_more_prompt(r0))
+            {
+                rf_push_char(' ');
+            }
+            else if (!is_repeat)
+            {
+                rf_ui = RF_UI_MAGIC;
+                rf_list_sel = 0;
+                present_all();
+            }
         }
-        else if (menu)
+        else
         {
             rf_push_char('?');
         }
@@ -3311,7 +3216,7 @@ static errr Term_text_sdl(int col, int row, int n, byte a, cptr s)
     Term_wipe_sdl(col, row, n);
 
     /* Track single-cell map writes for glowing projectile VFX (with panel-scroll gating!) */
-    if (character_dungeon && n == 1 && !rf_menu_context())
+    if (character_dungeon && n == 1 && !rf_in_text_screen())
     {
         rect_t mr = ui_map_rect();
         if (col >= mr.x && col < mr.x + mr.cx && row >= mr.y && row < mr.y + mr.cy)
@@ -3385,21 +3290,12 @@ static errr Term_xtra_sdl_event(int v)
                 if (Term->key_head != Term->key_tail) return 0;
             }
             /* Check Hold-Y Quick-Wheel threshold */
-            if (rf_y_down && !rf_y_wheel_vis && rf_ui == RF_UI_NONE && !rf_menu_context())
+            if (rf_y_down && !rf_y_wheel_vis && rf_ui == RF_UI_NONE && !rf_in_text_screen())
             {
                 if (SDL_GetTicks() - rf_y_down_ms >= RF_WHEEL_HOLD_MS)
                 {
                     rf_y_wheel_vis = 1;
                     present_all();
-                }
-            }
-            /* Check pending D-pad chord timeout */
-            if (rf_pending_dpad != SDLK_UNKNOWN)
-            {
-                if (SDL_GetTicks() - rf_pending_ms >= RF_CHORD_MS)
-                {
-                    rf_flush_pending_dpad();
-                    if (Term->key_head != Term->key_tail) return 0;
                 }
             }
             /* Tick BFS Auto-Explore / Auto-Travel */
@@ -3421,8 +3317,6 @@ static errr Term_xtra_sdl_event(int v)
     {
         while (SDL_PollEvent(&ev))
             sdl_handle_event(&ev);
-        if (rf_pending_dpad != SDLK_UNKNOWN && (SDL_GetTicks() - rf_pending_ms >= RF_CHORD_MS))
-            rf_flush_pending_dpad();
     }
     return 0;
 }
@@ -3436,7 +3330,16 @@ static errr Term_xtra_sdl(int n, int v)
         case TERM_XTRA_FLUSH:
         {
             SDL_Event ev;
-            while (SDL_PollEvent(&ev)) sdl_handle_event(&ev);
+            while (SDL_PollEvent(&ev))
+            {
+                if (ev.type == SDL_QUIT) quit(NULL);
+                else if (ev.type == SDL_KEYUP)
+                {
+                    if (ev.key.keysym.sym == SDLK_TAB) { rf_l_down = 0; rf_l_used = 0; }
+                    else if (ev.key.keysym.sym == SDLK_BACKSPACE) { rf_r_down = 0; rf_r_used = 0; }
+                    else if (ev.key.keysym.sym == SDLK_LSHIFT) { rf_y_down = 0; rf_y_used = 0; rf_y_wheel_vis = 0; }
+                }
+            }
             return 0;
         }
         case TERM_XTRA_CLEAR:

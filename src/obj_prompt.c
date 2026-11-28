@@ -2,6 +2,10 @@
 
 #include <assert.h>
 
+#ifdef RETROFW
+bool rf_obj_prompt_active = FALSE;
+#endif
+
 static void _context_make(obj_prompt_context_ptr context);
 static void _context_unmake(obj_prompt_context_ptr context);
 static int  _find_tab(vec_ptr tabs, int loc);
@@ -291,6 +295,9 @@ int obj_prompt(obj_prompt_ptr prompt)
 
     context.doc = doc_alloc(MIN(80, ui_map_rect().cx));
     Term_save();
+#ifdef RETROFW
+    rf_obj_prompt_active = TRUE;
+#endif
     for (;;)
     {
         obj_prompt_tab_ptr tab = vec_get(context.tabs, context.tab);
@@ -432,6 +439,9 @@ int obj_prompt(obj_prompt_ptr prompt)
             }
         }
     }
+#ifdef RETROFW
+    rf_obj_prompt_active = FALSE;
+#endif
     Term_load();
     _context_unmake(&context);
     return result;
