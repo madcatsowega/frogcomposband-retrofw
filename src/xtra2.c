@@ -5221,126 +5221,6 @@ bool get_fire_dir_aux(int *dp, int target_mode)
     return get_aim_dir_aux(dp, target_mode);
 }
 
-#ifdef RETROFW
-/*
- * Caves of Qud-style 8-way compass & adjacent tile reticle for D-pad aiming.
- * Moves a live cursor around the 3x3 grid centered on the player (including
- * diagonals) and draws a compact compass rose on screen.
- */
-static bool _rf_compass_get_com(cptr prompt, char *command, bool allow_target, bool allow_under)
-{
-    static const char dir_grid[3][3] = {
-        { '7', '8', '9' },
-        { '4', '5', '6' },
-        { '1', '2', '3' }
-    };
-    static const char *dir_lab[3][3] = {
-        { "NW", " N", "NE" },
-        { " W", " @", " E" },
-        { "SW", " S", "SE" }
-    };
-    int r = 1, c = 1;
-    int term_w, term_h, bx, by;
-
-    Term_get_size(&term_w, &term_h);
-    bx = term_w - 25;
-    if (bx < 0) bx = 0;
-    by = term_h - 7;
-    if (by < 1) by = 1;
-
-    msg_line_clear();
-    screen_save();
-
-    for (;;)
-    {
-        int gr, gc;
-        char ch;
-
-        prt(prompt, 0, 0);
-        c_put_str(TERM_L_BLUE, "+--- 8-WAY COMPASS ---+", by, bx);
-        for (gr = 0; gr < 3; gr++)
-        {
-            c_put_str(TERM_L_BLUE, "|                     |", by + 1 + gr, bx);
-            for (gc = 0; gc < 3; gc++)
-            {
-                char cell[10];
-                const char *lab = dir_lab[gr][gc];
-                byte attr = (gr == r && gc == c) ? TERM_YELLOW : TERM_WHITE;
-
-                if (gr == 1 && gc == 1)
-                    lab = allow_target ? "Tg" : (allow_under ? " @" : " .");
-                if (gr == r && gc == c)
-                    sprintf(cell, ">%s<", lab);
-                else
-                    sprintf(cell, " %s ", lab);
-                c_put_str(attr, cell, by + 1 + gr, bx + 2 + gc * 6);
-            }
-        }
-        c_put_str(TERM_L_BLUE, allow_target ? "|Dpad:Aim A:OK X:Tgt  |" : "|Dpad:Aim A:OK B:Cancl|", by + 4, bx);
-        c_put_str(TERM_L_BLUE, "+---------------------+", by + 5, bx);
-
-        /* Highlight the aimed tile around the player on the dungeon map */
-        if (in_bounds(py + (r - 1), px + (c - 1)))
-            move_cursor_relative(py + (r - 1), px + (c - 1));
-        else
-            move_cursor_relative(py, px);
-
-        ch = inkey();
-        if (ch == ESCAPE || ch == 'z' || ch == 'Z')
-        {
-            screen_load();
-            prt("", 0, 0);
-            *command = ESCAPE;
-            return FALSE;
-        }
-        if (ch == '8') { if (r > 0) r--; continue; }
-        if (ch == '2') { if (r < 2) r++; continue; }
-        if (ch == '4') { if (c > 0) c--; continue; }
-        if (ch == '6') { if (c < 2) c++; continue; }
-        if (ch == '7') { r = 0; c = 0; continue; }
-        if (ch == '9') { r = 0; c = 2; continue; }
-        if (ch == '1') { r = 2; c = 0; continue; }
-        if (ch == '3') { r = 2; c = 2; continue; }
-        if (ch == '5') { r = 1; c = 1; continue; }
-
-        if (allow_target && (ch == '?' || ch == '*' || ch == 't' || ch == 'T'))
-        {
-            screen_load();
-            prt("", 0, 0);
-            *command = '*';
-            return TRUE;
-        }
-
-        if (ch == '\r' || ch == '\n' || ch == ' ')
-        {
-            if (r == 1 && c == 1)
-            {
-                if (allow_target)
-                {
-                    screen_load();
-                    prt("", 0, 0);
-                    *command = target_okay() ? '5' : '*';
-                    return TRUE;
-                }
-                if (allow_under)
-                {
-                    screen_load();
-                    prt("", 0, 0);
-                    *command = '5';
-                    return TRUE;
-                }
-                bell();
-                continue;
-            }
-            screen_load();
-            prt("", 0, 0);
-            *command = dir_grid[r][c];
-            return TRUE;
-        }
-    }
-}
-#endif
-
 bool get_aim_dir(int *dp) { return get_aim_dir_aux(dp, TARGET_KILL); }
 bool get_aim_dir_aux(int *dp, int target_mode)
 {
@@ -5394,11 +5274,7 @@ bool get_aim_dir_aux(int *dp, int target_mode)
         }
 
         /* Get a command (or Cancel) */
-#ifdef RETROFW
-        if (!_rf_compass_get_com(p, &command, TRUE, FALSE)) break;
-#else
         if (!get_com(p, &command, TRUE)) break;
-#endif
 
         if (use_menu)
         {
@@ -5538,11 +5414,7 @@ int get_rep_dir(int *dp, bool under)
         char ch;
 
         /* Get a command (or Cancel) */
-#ifdef RETROFW
-        if (!_rf_compass_get_com("Direction (D-pad:8-way aim, A:confirm, B:cancel)? ", &ch, FALSE, under)) break;
-#else
         if (!get_com("Direction (Escape to cancel)? ", &ch, TRUE)) break;
-#endif
 
 
         /* Look up the direction */
@@ -5667,11 +5539,7 @@ bool get_rep_dir2(int *dp)
         char ch;
 
         /* Get a command (or Cancel) */
-#ifdef RETROFW
-        if (!_rf_compass_get_com("Direction (D-pad:8-way aim, A:confirm, B:cancel)? ", &ch, FALSE, FALSE)) break;
-#else
         if (!get_com("Direction (Escape to cancel)? ", &ch, TRUE)) break;
-#endif
 
 
         /* Look up the direction */
@@ -6029,11 +5897,7 @@ bool get_hack_dir(int *dp)
         }
 
         /* Get a command (or Cancel) */
-#ifdef RETROFW
-        if (!_rf_compass_get_com(p, &command, TRUE, FALSE)) break;
-#else
         if (!get_com(p, &command, TRUE)) break;
-#endif
 
         if (use_menu)
         {

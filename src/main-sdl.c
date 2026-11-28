@@ -2879,7 +2879,7 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
     }
     if (key_sym == SDLK_LSHIFT) /* Y: Tap = Unified Gear, Hold = Quick Wheel */
     {
-        if (rf_ui == RF_UI_NONE && !in_text)
+        if (rf_ui == RF_UI_NONE && !in_text && inkey_flag)
         {
             if (!is_repeat)
             {
@@ -3093,10 +3093,10 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         return TRUE;
     }
 
-    /* A: Smart Context Action in dungeon (incl. -more- and [y/n]); Confirm in text menus */
+    /* A: Smart Context Action in dungeon (incl. -more- and [y/n]); Confirm in sub-prompts/menus */
     if (key_sym == SDLK_LCTRL)
     {
-        if (!in_text)
+        if (!in_text && inkey_flag)
         {
             smart_act_t act;
             get_smart_action(&act);
@@ -3121,17 +3121,17 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         return TRUE;
     }
 
-    /* Y in text menu context */
+    /* Y in text menu or look/target sub-prompt */
     if (key_sym == SDLK_LSHIFT)
     {
         rf_push_char('*');
         return TRUE;
     }
 
-    /* X: Magic/Powers/Look in dungeon (or advance -more-); '?' in text menus */
+    /* X: Magic/Powers/Look in dungeon; next target / examine ('?') in sub-prompts/menus */
     if (key_sym == SDLK_SPACE)
     {
-        if (!in_text)
+        if (!in_text && inkey_flag)
         {
             char r0[160];
             extract_msg_area(r0, sizeof(r0));
@@ -3148,7 +3148,10 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         }
         else
         {
-            rf_push_char('?');
+            char r0[160];
+            extract_msg_area(r0, sizeof(r0));
+            if (is_more_prompt(r0)) rf_push_char(' ');
+            else rf_push_char('?');
         }
         return TRUE;
     }
