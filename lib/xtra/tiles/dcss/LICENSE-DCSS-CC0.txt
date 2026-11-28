@@ -1,0 +1,15 @@
+Dungeon Crawl Stone Soup (DCSS) 32x32 Tileset — CC0 1.0 Public Domain
+Source: https://github.com/crawl/crawl (crawl-ref/source/rltiles)
+License: CC0 Public Domain (https://creativecommons.org/publicdomain/zero/1.0/)
+
+Part of the graphic tiles used in this program are from the public
+domain roguelike tileset "RLTiles". Some of the tiles have been modified.
+
+You can find the original tileset at:
+http://rltiles.sf.net
+
+Part of the source code used in this program is from the public
+domain program "RLTiles". Some of the source code has been modified.
+
+You can find the original source code at:
+http://sourceforge.net/projects/rltiles/

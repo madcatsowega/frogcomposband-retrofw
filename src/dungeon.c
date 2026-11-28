@@ -6043,6 +6043,18 @@ void play_game(bool new_game)
 
     /* The Windows port blocks until the user chooses a menu for a New game, or
        to load an existing game. Thus, it will display its own start screen ... */
+#ifdef RETROFW
+    if (strcmp(ANGBAND_SYS, "sdl") == 0)
+    {
+        extern bool rf_title_select_save(bool *new_game_out);
+        Term_flush();
+        if (!rf_title_select_save(&new_game))
+        {
+            quit(NULL);
+        }
+    }
+    else
+#endif
     if (strcmp(ANGBAND_SYS, "win") != 0)
     {
         /* On X11, you need to flush() before Term->hgt is accurate! */

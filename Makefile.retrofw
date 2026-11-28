@@ -1,35 +1,20 @@
-# FrogComposband RetroFW / RS-97 Plus build
+# FrogComposband+ RetroFW 2.3+ / RS-97 Plus build (SDL 2.30.11 + Vivante GC200)
 #
 #   source ~/retrofw-dev/env.sh
 #   make -f Makefile.retrofw
-#   make -f Makefile.retrofw opk
 #
 # Output: dist/frogcomposband.opk
 
 APP      := frogcomposband
-VERSION  := 7.1.salmiak-retrofw1
+VERSION  := 7.1.salmiak-plus-v3.0-beta
 CROSS    ?= mipsel-linux-
 CC       := $(CROSS)gcc
 STRIP    := $(CROSS)strip
-SYSROOT  ?= $(SYSROOT)
+SYSROOT  ?= /home/sean/retrofw-dev/sdk-2.3/mipsel-RetroFW-linux-uclibc/sysroot
 
-.PHONY: all configure binary opk clean
+.PHONY: all binary opk clean
 
 all: opk
-
-configure:
-	chmod +x configure config.guess config.sub install-sh 2>/dev/null || true
-	./configure \
-	  --host=mipsel-linux \
-	  --build=x86_64-pc-linux-gnu \
-	  --enable-sdl \
-	  --disable-x11 \
-	  --disable-curses \
-	  --disable-win \
-	  --disable-sdl-mixer \
-	  --with-no-install \
-	  --prefix=/usr \
-	  CFLAGS="-O2 -mips32 -pipe"
 
 binary: src/$(APP)
 src/$(APP):
@@ -43,11 +28,9 @@ opk: src/$(APP)
 	cp -a lib/* dist/opk-root/lib/
 	mkdir -p dist/opk-root/lib/save dist/opk-root/lib/user \
 	         dist/opk-root/lib/apex dist/opk-root/lib/bone dist/opk-root/lib/data
-	@if [ -n "$$SYSROOT" ]; then SR="$$SYSROOT"; \
-	 elif [ -d "$$HOME/retrofw-dev/sdk-2.3/mipsel-RetroFW-linux-uclibc/sysroot" ]; then \
-	   SR="$$HOME/retrofw-dev/sdk-2.3/mipsel-RetroFW-linux-uclibc/sysroot"; \
-	 else echo "SYSROOT not set"; exit 1; fi; \
-	 for n in libSDL_image libSDL_ttf libfreetype libpng16 libjpeg libtiff \
+	@SR="$(SYSROOT)"; \
+	 if [ ! -d "$$SR/usr/lib" ]; then echo "SYSROOT not found: $$SR"; exit 1; fi; \
+	 for n in libSDL2-2.0 libSDL2_image libSDL2_ttf libfreetype libpng16 libjpeg libtiff \
 	          libwebp libbz2 libiconv libz.so; do \
 	   for f in "$$SR"/usr/lib/$$n*; do \
 	     [ -e "$$f" ] || continue; \
@@ -57,13 +40,11 @@ opk: src/$(APP)
 	 done
 	cp opk/frogcomposband.sh dist/opk-root/
 	cp opk/default.retrofw.desktop dist/opk-root/
-	-cp opk/frog.png dist/opk-root/frog.png 2>/dev/null || true
+	cp opk/frog.png dist/opk-root/frog.png
 	chmod +x dist/opk-root/frogcomposband.sh
-	mksquashfs dist/opk-root dist/$(APP).opk -all-root -noappend -no-exports -no-xattrs
-	cp -f dist/$(APP).opk $(HOME)/Downloads/$(APP).opk
-	-cp -f dist/$(APP).opk $(HOME)/Desktop/$(APP).opk
+	mksquashfs dist/opk-root dist/$(APP).opk -comp gzip -all-root -noappend -no-exports -no-xattrs
 	@ls -lh dist/$(APP).opk
 
 clean:
-	$(MAKE) clean 2>/dev/null || true
+	$(MAKE) -C src clean 2>/dev/null || true
 	rm -rf dist
