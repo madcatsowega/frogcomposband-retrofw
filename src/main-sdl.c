@@ -86,6 +86,7 @@ static const char *zoom_names[ZOOM_COUNT] = {
 #define ACT_AUTOEXP   (-5)
 #define ACT_OVERMAP   (-6)
 #define ACT_REST_FULL (-7)
+#define ACT_MINIMAP   (-8)
 
 /* Exported from src/obj_prompt.c so tiles yield cleanly to Unified Gear */
 extern bool rf_obj_prompt_active;
@@ -109,6 +110,7 @@ static rf_ui_mode_t rf_ui = RF_UI_NONE;
 static int rf_view = VIEW_DCSS;
 static int rf_zoom = ZOOM_MEDIUM;
 static int rf_sfx  = 1;
+static int rf_minimap = 1;
 
 /* ========================================================================= */
 /* SDL2 / GC200 Video & Font State                                           */
@@ -170,7 +172,8 @@ static int abolt_loaded = 0;
 typedef struct { byte row, col, ok; } abolt_rc_t;
 static abolt_rc_t abolt_feat[MAX_DCSS_FEAT];
 static abolt_rc_t abolt_mon[MAX_DCSS_MON];
-static abolt_rc_t abolt_kind[MAX_DCSS_KIND];
+static abolt_rc_t abolt_item[128][64];
+static abolt_rc_t abolt_tval_def[128];
 static abolt_rc_t abolt_player = { 1, 0, 0 };
 
 /* ========================================================================= */
@@ -284,6 +287,7 @@ static void rf_save_prefs(void)
     fprintf(fp, "view=%d\n", rf_view);
     fprintf(fp, "zoom=%d\n", rf_zoom);
     fprintf(fp, "sfx=%d\n", rf_sfx);
+    fprintf(fp, "minimap=%d\n", rf_minimap);
     for (i = 0; i < 4; i++)
     {
         fprintf(fp, "wheel%d=%d|%d|%d|%s|%s\n",
@@ -316,6 +320,10 @@ static void rf_load_prefs(void)
         else if (strncmp(line, "sfx=", 4) == 0)
         {
             rf_sfx = atoi(line + 4) ? 1 : 0;
+        }
+        else if (strncmp(line, "minimap=", 8) == 0)
+        {
+            rf_minimap = atoi(line + 8) ? 1 : 0;
         }
         else if (strncmp(line, "wheel", 5) == 0 && line[5] >= '0' && line[5] <= '3' && line[6] == '=')
         {
@@ -862,7 +870,8 @@ static int load_abolt_atlas(void)
     free_abolt_atlas();
     memset(abolt_feat, 0, sizeof(abolt_feat));
     memset(abolt_mon, 0, sizeof(abolt_mon));
-    memset(abolt_kind, 0, sizeof(abolt_kind));
+    memset(abolt_item, 0, sizeof(abolt_item));
+    memset(abolt_tval_def, 0, sizeof(abolt_tval_def));
 
     path_build(path, sizeof(path), dir_xtra_graf, "16x16.png");
     sf = IMG_Load(path);
@@ -903,7 +912,7 @@ static int load_abolt_atlas(void)
         {
             byte r = 0, c = 0;
             if (line[0] == '#' || line[0] == '\0') continue;
-            if ((line[0] == 'F' || line[0] == 'R' || line[0] == 'K') && line[1] == ':')
+            if ((line[0] == 'F' || line[0] == 'R') && line[1] == ':')
             {
                 char *p = line + 2;
                 int idx = atoi(p);
@@ -915,8 +924,34 @@ static int load_abolt_atlas(void)
                     { abolt_feat[idx].row = r; abolt_feat[idx].col = c; abolt_feat[idx].ok = 1; }
                     else if (line[0] == 'R' && idx >= 0 && idx < MAX_DCSS_MON)
                     { abolt_mon[idx].row = r; abolt_mon[idx].col = c; abolt_mon[idx].ok = 1; }
-                    else if (line[0] == 'K' && idx >= 0 && idx < MAX_DCSS_KIND)
-                    { abolt_kind[idx].row = r; abolt_kind[idx].col = c; abolt_kind[idx].ok = 1; }
+                }
+            }
+            else if (line[0] == 'K' && line[1] == ':')
+            {
+                /* graf-new.prf item format is K:<tval>:<sval>:0xRR/0xCC */
+                char *p = line + 2;
+                int tv = atoi(p);
+                char *c1 = strchr(p, ':');
+                char *c2;
+                int sv;
+                if (!c1) continue;
+                sv = atoi(c1 + 1);
+                c2 = strchr(c1 + 1, ':');
+                if (!c2) continue;
+                if (parse_hex_pair(c2 + 1, &r, &c) && tv >= 0 && tv < 128)
+                {
+                    if (sv >= 0 && sv < 64)
+                    {
+                        abolt_item[tv][sv].row = r;
+                        abolt_item[tv][sv].col = c;
+                        abolt_item[tv][sv].ok = 1;
+                    }
+                    if (!abolt_tval_def[tv].ok)
+                    {
+                        abolt_tval_def[tv].row = r;
+                        abolt_tval_def[tv].col = c;
+                        abolt_tval_def[tv].ok = 1;
+                    }
                 }
             }
         }
@@ -982,38 +1017,69 @@ static bool rf_in_text_screen(void)
     return FALSE;
 }
 
-static void extract_term_row(int row, char *out, int max_len)
-{
-    int x, n = 0;
-    if (!Term || !Term->scr || row < 0 || row >= Term->hgt)
-    {
-        if (max_len > 0) out[0] = '\0';
-        return;
-    }
-    for (x = 0; x < Term->wid && n < max_len - 1; x++)
-    {
-        char ch = Term->scr->c[row][x];
-        out[n++] = (ch >= 32 && ch < 127) ? ch : ' ';
-    }
-    while (n > 0 && out[n - 1] == ' ') n--;
-    out[n] = '\0';
-}
-
-/* Scan FrogComposband's 3-line message header (rows 0..2) into one clean string */
+/* Extract ONLY FrogComposband's genuine message/prompt area — NEVER scrape map rows! */
 static void extract_msg_area(char *out, int max_len)
 {
-    int r, pos = 0;
-    char line[96];
+    int pos = 0;
     out[0] = '\0';
-    for (r = 0; r < 3; r++)
+    if (!Term || !Term->scr) return;
+
+    if (!msg_line_is_empty())
     {
-        extract_term_row(r, line, sizeof(line));
-        if (line[0])
+        rect_t mr = msg_line_rect();
+        int r, x;
+        int y0 = mr.y, y1 = mr.y + mr.cy;
+        int x0 = mr.x, x1 = mr.x + mr.cx;
+        if (y0 < 0) y0 = 0;
+        if (y1 > Term->hgt) y1 = Term->hgt;
+        if (y1 > y0 + 2) y1 = y0 + 2;
+        if (x0 < 0) x0 = 0;
+        if (x1 > Term->wid) x1 = Term->wid;
+        for (r = y0; r < y1; r++)
         {
-            if (pos > 0 && pos < max_len - 2) out[pos++] = ' ';
-            my_strcpy(out + pos, line, max_len - pos);
-            pos = (int)strlen(out);
-            if (pos >= max_len - 1) break;
+            char line[96];
+            int n = 0;
+            for (x = x0; x < x1 && n < (int)sizeof(line) - 1; x++)
+            {
+                char ch = Term->scr->c[r][x];
+                line[n++] = (ch >= 32 && ch < 127) ? ch : ' ';
+            }
+            while (n > 0 && line[n - 1] == ' ') n--;
+            line[n] = '\0';
+            if (line[0])
+            {
+                if (pos > 0 && pos < max_len - 2) out[pos++] = ' ';
+                my_strcpy(out + pos, line, max_len - pos);
+                pos = (int)strlen(out);
+                if (pos >= max_len - 1) break;
+            }
+        }
+        return;
+    }
+
+    /* When waiting on a non-command sub-prompt (e.g. Direction?, You see..., [y/n]),
+     * read ONLY row 0 within the message strip width (never touching the map below!). */
+    if (!inkey_flag)
+    {
+        char line[96];
+        int x, n = 0;
+        int x1 = Term->wid - 13;
+        if (x1 < 20) x1 = Term->wid;
+        if (x1 > (int)sizeof(line) - 1) x1 = (int)sizeof(line) - 1;
+        for (x = 0; x < x1; x++)
+        {
+            char ch = Term->scr->c[0][x];
+            line[n++] = (ch >= 32 && ch < 127) ? ch : ' ';
+        }
+        while (n > 0 && line[n - 1] == ' ') n--;
+        line[n] = '\0';
+        /* Only accept genuine text prompts (require at least 2 letters so stray map symbols never show) */
+        {
+            int letters = 0;
+            for (x = 0; line[x]; x++)
+                if (isalpha((unsigned char)line[x])) letters++;
+            if (letters >= 2)
+                my_strcpy(out, line, max_len);
         }
     }
 }
@@ -1776,8 +1842,12 @@ static void render_25d_map(void)
                     fill_rect(px_scr + 3, py_scr + th - 6, tw - 6, 4, 0, 0, 0, 90);
                     if (use_dcss)
                         blit_dcss_tile(resolve_dcss_obj(o_ptr), odx, ody, ow, oh, mr, mg, mb);
-                    else if (o_ptr->k_idx < MAX_DCSS_KIND && abolt_kind[o_ptr->k_idx].ok)
-                        blit_abolt_tile(abolt_kind[o_ptr->k_idx].row, abolt_kind[o_ptr->k_idx].col, odx, ody, ow, oh, mr, mg, mb);
+                    else if (o_ptr->tval < 128 && o_ptr->sval < 64 && abolt_item[o_ptr->tval][o_ptr->sval].ok)
+                        blit_abolt_tile(abolt_item[o_ptr->tval][o_ptr->sval].row,
+                                        abolt_item[o_ptr->tval][o_ptr->sval].col, odx, ody, ow, oh, mr, mg, mb);
+                    else if (o_ptr->tval < 128 && abolt_tval_def[o_ptr->tval].ok)
+                        blit_abolt_tile(abolt_tval_def[o_ptr->tval].row,
+                                        abolt_tval_def[o_ptr->tval].col, odx, ody, ow, oh, mr, mg, mb);
                     else if (dcss_loaded)
                         blit_dcss_tile(resolve_dcss_obj(o_ptr), odx, ody, ow, oh, mr, mg, mb);
                 }
@@ -1923,17 +1993,131 @@ static void render_25d_map(void)
 }
 
 /* ========================================================================= */
+/* Top-Right Live Tactical Minimap + Target Banner + Low-HP Vignette         */
+/* ========================================================================= */
+static void render_minimap(void)
+{
+    int mw = 74, mh = 112;
+    int mx = RF_W - mw - 4;
+    int my = MAP_Y0 + 4;
+    int rad_x = 18, rad_y = 26;
+    int gx, gy;
+
+    if (!rf_minimap || !character_dungeon) return;
+
+    fill_rect(mx, my, mw, mh, 8, 12, 22, 198);
+    draw_box(mx, my, mw, mh, 165, 145, 85, 235);
+
+    for (gy = py - rad_y; gy <= py + rad_y; gy++)
+    {
+        for (gx = px - rad_x; gx <= px + rad_x; gx++)
+        {
+            cave_type *c_ptr;
+            feature_type *f_ptr;
+            int px0, py0;
+
+            if (!in_bounds2(gy, gx)) continue;
+            c_ptr = &cave[gy][gx];
+            if (!(c_ptr->info & (CAVE_MARK | CAVE_VIEW))) continue;
+
+            px0 = mx + 2 + (gx - (px - rad_x)) * 2;
+            py0 = my + 2 + (gy - (py - rad_y)) * 2;
+            if (px0 >= mx + mw - 2 || py0 >= my + mh - 2) continue;
+
+            f_ptr = &f_info[c_ptr->feat];
+            if (gx == px && gy == py)
+                fill_rect(px0, py0, 2, 4, 80, 255, 110, 255);
+            else if (c_ptr->m_idx > 0 && m_list[c_ptr->m_idx].ml)
+                fill_rect(px0, py0, 2, 2, 255, 65, 65, 255);
+            else if (have_flag(f_ptr->flags, FF_STAIRS) || have_flag(f_ptr->flags, FF_ENTRANCE) ||
+                     have_flag(f_ptr->flags, FF_QUEST_ENTER))
+                fill_rect(px0, py0, 2, 2, 70, 235, 255, 255);
+            else if (have_flag(f_ptr->flags, FF_STORE) || have_flag(f_ptr->flags, FF_BLDG))
+                fill_rect(px0, py0, 2, 2, 245, 195, 65, 255);
+            else if (have_flag(f_ptr->flags, FF_DOOR))
+                fill_rect(px0, py0, 2, 2, 210, 145, 65, 255);
+            else if (have_flag(f_ptr->flags, FF_WALL))
+                fill_rect(px0, py0, 2, 2, 145, 155, 175, 255);
+            else if (c_ptr->o_idx > 0 && (o_list[c_ptr->o_idx].marked & OM_FOUND))
+                fill_rect(px0, py0, 2, 2, 235, 170, 255, 255);
+            else if (c_ptr->info & CAVE_VIEW)
+                fill_rect(px0, py0, 2, 2, 62, 76, 98, 255);
+            else
+                fill_rect(px0, py0, 2, 2, 34, 42, 58, 255);
+        }
+    }
+}
+
+static void render_map_alerts_and_target(void)
+{
+    int m_idx = 0;
+
+    /* 1. Low-HP Crimson Vignette Pulse (< 30% HP) */
+    if (p_ptr->mhp > 0 && p_ptr->chp * 10 < p_ptr->mhp * 3)
+    {
+        Uint8 pulse = (Uint8)(110 + ((SDL_GetTicks() / 6) % 110));
+        draw_box(0, MAP_Y0, RF_W, MAP_H, 235, 35, 45, pulse);
+        draw_box(2, MAP_Y0 + 2, RF_W - 4, MAP_H - 4, 185, 20, 30, (Uint8)(pulse / 2));
+    }
+
+    /* 2. Target or Tracked / Adjacent Hostile Monster Banner */
+    if (target_who > 0 && m_list[target_who].r_idx && m_list[target_who].ml)
+        m_idx = target_who;
+    else if (p_ptr->health_who > 0 && m_list[p_ptr->health_who].r_idx && m_list[p_ptr->health_who].ml)
+        m_idx = p_ptr->health_who;
+    else
+    {
+        static const int ddx[8] = { 0, 0, -1, 1, -1, 1, -1, 1 };
+        static const int ddy[8] = { -1, 1, 0, 0, -1, -1, 1, 1 };
+        int i;
+        for (i = 0; i < 8; i++)
+        {
+            int nx = px + ddx[i], ny = py + ddy[i];
+            if (!in_bounds(ny, nx)) continue;
+            if (cave[ny][nx].m_idx > 0 && m_list[cave[ny][nx].m_idx].ml &&
+                is_hostile(&m_list[cave[ny][nx].m_idx]))
+            {
+                m_idx = cave[ny][nx].m_idx;
+                break;
+            }
+        }
+    }
+
+    if (m_idx > 0)
+    {
+        monster_type *m = &m_list[m_idx];
+        char mname[48];
+        int bx = 6, by = RF_H - HUD_BOT_H - 38, bw = 186, bh = 34;
+        int fill = (m->maxhp > 0) ? ((bw - 12) * m->hp) / m->maxhp : (bw - 12);
+        if (fill < 1 && m->hp > 0) fill = 1;
+        if (fill > bw - 12) fill = bw - 12;
+
+        monster_desc(mname, m, MD_ASSUME_VISIBLE | MD_INDEF_HIDDEN);
+        fill_rect(bx, by, bw, bh, 12, 16, 26, 218);
+        draw_box(bx, by, bw, bh, 210, 140, 75, 230);
+        hud_text_sm(bx + 6, by + 3, 250, 235, 195, mname, 28);
+        fill_rect(bx + 6, by + 23, bw - 12, 6, 40, 16, 18, 255);
+        fill_rect(bx + 6, by + 23, fill, 6,
+                  (m->hp * 3 < m->maxhp) ? 245 : 230,
+                  (m->hp * 3 < m->maxhp) ? 55 : 145, 45, 255);
+    }
+}
+
+/* ========================================================================= */
 /* Top & Bottom HUD Bars (Live Message + HP/SP/AC/DLvl + Smart 'A' Pill)     */
 /* ========================================================================= */
 static void render_hud(void)
 {
-    char r0[128], msg[128], buf[96];
+    char r0[160], msg[160], buf[96];
+    const char *loc;
+    const char *st_txt = "OK";
+    Uint8 st_r = 140, st_g = 225, st_b = 165;
     smart_act_t act;
     int hp_w, sp_w;
 
-    /* ---- Top Bar (Message + Active Modifiers) ---- */
-    fill_rect(0, 0, RF_W, HUD_TOP_H, 12, 18, 28, 245);
-    fill_rect(0, HUD_TOP_H - 2, RF_W, 2, 180, 145, 65, 220);
+    /* ---- Top Bar (Clean Message + Location/AC/Gold/Status) ---- */
+    fill_rect(0, 0, RF_W, HUD_TOP_H, 11, 17, 26, 248);
+    fill_rect(0, HUD_TOP_H - 2, RF_W, 2, 190, 155, 70, 230);
 
     extract_msg_area(r0, sizeof(r0));
     if (r0[0])
@@ -1946,40 +2130,47 @@ static void render_hud(void)
     }
     else
     {
-        sprintf(msg, "%s  Lv%d  %s", player_name[0] ? player_name : "Hero",
-                p_ptr->lev, dun_level ? format("DLvl %d", dun_level) : "Town");
+        sprintf(msg, "%s  Lv%d", player_name[0] ? player_name : "Hero", p_ptr->lev);
     }
 
-    /* Split message across 2 crisp lines if needed */
-    hud_text_sm(6, 4, 245, 245, 225, msg, 51);
-    if ((int)strlen(msg) > 51)
-        hud_text_sm(6, 26, 210, 220, 235, msg + 51, 51);
+    /* Line 1: Clean message (never overlaps status bar) */
+    hud_text_sm(6, 4, 248, 248, 230, msg, 51);
+
+    /* Line 2: Active modifier hint OR Location / AC / Gold / Color-coded Status */
+    if (auto_mode != AUTO_NONE)
+    {
+        hud_text_sm(6, 28, 120, 245, 160,
+                    (auto_mode == AUTO_EXPLORE) ? "AUTO-EXPLORING... (any button to stop)" : "AUTO-TRAVELING... (any button to stop)", 51);
+    }
+    else if (rf_l_down)
+    {
+        hud_text_sm(6, 28, 130, 215, 255, "HOLD L + D-PAD: 45-deg Diagonal (Up=NW R=NE Dn=SE L=SW)", 51);
+    }
+    else if (rf_r_down)
+    {
+        hud_text_sm(6, 28, 255, 215, 110, "HOLD R + D-PAD: Auto-Run  |  HOLD R + A: Auto-Explore", 51);
+    }
     else
     {
-        /* Line 2: Active Mode / Biome / Status Badges */
-        if (auto_mode != AUTO_NONE)
-            hud_text_sm(6, 28, 120, 245, 160,
-                        (auto_mode == AUTO_EXPLORE) ? "AUTO-EXPLORING... (any key to stop)" : "AUTO-TRAVELING... (any key to stop)", 51);
-        else if (rf_l_down)
-            hud_text_sm(6, 28, 130, 215, 255, "HOLD L + D-PAD: 45-deg Diagonal  (Up=NW R=NE Dn=SE L=SW)", 51);
-        else if (rf_r_down)
-            hud_text_sm(6, 28, 255, 215, 110, "HOLD R + D-PAD: Auto-Run  |  HOLD R + A: Auto-Explore", 51);
-        else
-        {
-            sprintf(buf, "%s | AC:%d | Au:%ld | %s",
-                    dun_level ? format("DLvl %d", dun_level) : "Town",
-                    p_ptr->ac + p_ptr->to_a,
-                    (long)p_ptr->au,
-                    p_ptr->poisoned ? "POIS" : p_ptr->confused ? "CONF" :
-                    p_ptr->blind ? "BLIND" : p_ptr->afraid ? "FEAR" :
-                    p_ptr->fast ? "HASTE" : p_ptr->slow ? "SLOW" : "OK");
-            hud_text_sm(6, 28, 175, 195, 215, buf, 51);
-        }
+        loc = map_name();
+        if (!loc || !loc[0]) loc = dun_level ? format("DLvl %d", dun_level) : "Town";
+        if (p_ptr->poisoned)      { st_txt = "POIS";   st_r = 110; st_g = 245; st_b = 95;  }
+        else if (p_ptr->confused) { st_txt = "CONF";   st_r = 240; st_g = 125; st_b = 255; }
+        else if (p_ptr->blind)    { st_txt = "BLIND";  st_r = 255; st_g = 140; st_b = 85;  }
+        else if (p_ptr->afraid)   { st_txt = "FEAR";   st_r = 255; st_g = 230; st_b = 75;  }
+        else if (p_ptr->cut)      { st_txt = "BLEED";  st_r = 255; st_g = 80;  st_b = 80;  }
+        else if (p_ptr->food < PY_FOOD_ALERT) { st_txt = "HUNGRY"; st_r = 255; st_g = 190; st_b = 70; }
+        else if (p_ptr->fast)     { st_txt = "HASTE";  st_r = 95;  st_g = 235; st_b = 255; }
+        else if (p_ptr->slow)     { st_txt = "SLOW";   st_r = 235; st_g = 155; st_b = 95;  }
+
+        sprintf(buf, "%-16.16s AC:%-3d Au:%-6ld", loc, p_ptr->ac + p_ptr->to_a, (long)p_ptr->au);
+        hud_text_sm(6, 28, 175, 200, 225, buf, 41);
+        hud_text_sm(268, 28, st_r, st_g, st_b, st_txt, 8);
     }
 
     /* ---- Bottom Bar (HP / SP Bars + Smart 'A' Context Pill) ---- */
-    fill_rect(0, RF_H - HUD_BOT_H, RF_W, HUD_BOT_H, 12, 18, 28, 245);
-    fill_rect(0, RF_H - HUD_BOT_H, RF_W, 2, 180, 145, 65, 220);
+    fill_rect(0, RF_H - HUD_BOT_H, RF_W, HUD_BOT_H, 11, 17, 26, 248);
+    fill_rect(0, RF_H - HUD_BOT_H, RF_W, 2, 190, 155, 70, 230);
 
     /* HP Bar */
     hp_w = (p_ptr->mhp > 0) ? (102 * p_ptr->chp) / p_ptr->mhp : 0;
@@ -1989,6 +2180,7 @@ static void render_hud(void)
     fill_rect(6, RF_H - HUD_BOT_H + 6, hp_w, 18,
               (p_ptr->chp * 3 < p_ptr->mhp) ? 235 : 50,
               (p_ptr->chp * 3 < p_ptr->mhp) ? 45 : 190, 65, 255);
+    draw_box(6, RF_H - HUD_BOT_H + 6, 102, 18, 95, 110, 125, 150);
     sprintf(buf, "HP %ld/%ld", (long)p_ptr->chp, (long)p_ptr->mhp);
     hud_text_sm(10, RF_H - HUD_BOT_H + 6, 255, 255, 255, buf, 16);
 
@@ -1998,12 +2190,13 @@ static void render_hud(void)
     if (sp_w > 102) sp_w = 102;
     fill_rect(6, RF_H - HUD_BOT_H + 29, 102, 18, 18, 26, 52, 255);
     fill_rect(6, RF_H - HUD_BOT_H + 29, sp_w, 18, 55, 125, 235, 255);
+    draw_box(6, RF_H - HUD_BOT_H + 29, 102, 18, 95, 110, 125, 150);
     sprintf(buf, "SP %ld/%ld", (long)p_ptr->csp, (long)p_ptr->msp);
     hud_text_sm(10, RF_H - HUD_BOT_H + 29, 255, 255, 255, buf, 16);
 
     /* Smart Context 'A' Pill */
     get_smart_action(&act);
-    fill_rect(116, RF_H - HUD_BOT_H + 6, 98, 20, 32, 72, 54, 255);
+    fill_rect(116, RF_H - HUD_BOT_H + 6, 98, 20, 28, 72, 54, 255);
     draw_box(116, RF_H - HUD_BOT_H + 6, 98, 20, 120, 225, 155, 235);
     hud_text_sm(122, RF_H - HUD_BOT_H + 7, 240, 255, 235, act.label, 15);
 
@@ -2059,28 +2252,30 @@ static const rf_cmd_t rf_cmds_qmagic[] = {
 static const int rf_n_qmagic = (int)(sizeof rf_cmds_qmagic / sizeof rf_cmds_qmagic[0]);
 
 /* Start: System & Display Menu (dynamic labels rebuilt on draw) */
-static rf_cmd_t rf_cmds_sys[9];
-static int rf_n_sys = 9;
+static rf_cmd_t rf_cmds_sys[10];
+static int rf_n_sys = 10;
 static void rebuild_sys_menu(void)
 {
     sprintf(rf_cmds_sys[0].name, "View: %s", view_names[rf_view]);
-    rf_cmds_sys[0].ch = ACT_VIEW; rf_cmds_sys[0].ctrl = FALSE;
+    rf_cmds_sys[0].ch = ACT_VIEW;    rf_cmds_sys[0].ctrl = FALSE;
     sprintf(rf_cmds_sys[1].name, "Zoom: %s", zoom_names[rf_zoom]);
-    rf_cmds_sys[1].ch = ACT_ZOOM; rf_cmds_sys[1].ctrl = FALSE;
-    sprintf(rf_cmds_sys[2].name, "Sound SFX: %s", rf_sfx ? "On" : "Off");
-    rf_cmds_sys[2].ch = ACT_SFX;  rf_cmds_sys[2].ctrl = FALSE;
-    my_strcpy(rf_cmds_sys[3].name, "Controls Help", 44);
-    rf_cmds_sys[3].ch = ACT_HELP; rf_cmds_sys[3].ctrl = FALSE;
-    my_strcpy(rf_cmds_sys[4].name, "Game Options             (=)", 44);
-    rf_cmds_sys[4].ch = '=';      rf_cmds_sys[4].ctrl = FALSE;
-    my_strcpy(rf_cmds_sys[5].name, "Game Help                (?)", 44);
-    rf_cmds_sys[5].ch = '?';      rf_cmds_sys[5].ctrl = FALSE;
-    my_strcpy(rf_cmds_sys[6].name, "Save Game             Ctrl-S", 44);
-    rf_cmds_sys[6].ch = 's';      rf_cmds_sys[6].ctrl = TRUE;
-    my_strcpy(rf_cmds_sys[7].name, "Save and Quit         Ctrl-X", 44);
-    rf_cmds_sys[7].ch = 'x';      rf_cmds_sys[7].ctrl = TRUE;
-    my_strcpy(rf_cmds_sys[8].name, "Abandon / Quit           (Q)", 44);
-    rf_cmds_sys[8].ch = 'Q';      rf_cmds_sys[8].ctrl = FALSE;
+    rf_cmds_sys[1].ch = ACT_ZOOM;    rf_cmds_sys[1].ctrl = FALSE;
+    sprintf(rf_cmds_sys[2].name, "Minimap: %s", rf_minimap ? "On" : "Off");
+    rf_cmds_sys[2].ch = ACT_MINIMAP; rf_cmds_sys[2].ctrl = FALSE;
+    sprintf(rf_cmds_sys[3].name, "Sound SFX: %s", rf_sfx ? "On" : "Off");
+    rf_cmds_sys[3].ch = ACT_SFX;     rf_cmds_sys[3].ctrl = FALSE;
+    my_strcpy(rf_cmds_sys[4].name, "Controls Help", 44);
+    rf_cmds_sys[4].ch = ACT_HELP;    rf_cmds_sys[4].ctrl = FALSE;
+    my_strcpy(rf_cmds_sys[5].name, "Game Options             (=)", 44);
+    rf_cmds_sys[5].ch = '=';         rf_cmds_sys[5].ctrl = FALSE;
+    my_strcpy(rf_cmds_sys[6].name, "Game Help                (?)", 44);
+    rf_cmds_sys[6].ch = '?';         rf_cmds_sys[6].ctrl = FALSE;
+    my_strcpy(rf_cmds_sys[7].name, "Save Game             Ctrl-S", 44);
+    rf_cmds_sys[7].ch = 's';         rf_cmds_sys[7].ctrl = TRUE;
+    my_strcpy(rf_cmds_sys[8].name, "Save and Quit         Ctrl-X", 44);
+    rf_cmds_sys[8].ch = 'x';         rf_cmds_sys[8].ctrl = TRUE;
+    my_strcpy(rf_cmds_sys[9].name, "Abandon / Quit           (Q)", 44);
+    rf_cmds_sys[9].ch = 'Q';         rf_cmds_sys[9].ctrl = FALSE;
 }
 
 /* R: Full Command Browser (4 pages) */
@@ -2418,6 +2613,8 @@ static void present_all(void)
     if (is_map_graphical_active())
     {
         render_25d_map();
+        render_minimap();
+        render_map_alerts_and_target();
         render_hud();
     }
     else
@@ -2714,6 +2911,13 @@ static void rf_cmd_run(const rf_cmd_t *c)
         present_all();
         return;
     }
+    if (c->ch == ACT_MINIMAP)
+    {
+        rf_minimap = !rf_minimap;
+        rf_save_prefs();
+        present_all();
+        return;
+    }
     if (c->ch == ACT_SFX)
     {
         rf_sfx = !rf_sfx;
@@ -2987,7 +3191,8 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         if (key_sym == SDLK_DOWN) { if (*psel < n - 1) (*psel)++; else *psel = 0; present_all(); return TRUE; }
         if (rf_ui == RF_UI_SYS && (key_sym == SDLK_LEFT || key_sym == SDLK_RIGHT))
         {
-            if (list[*psel].ch == ACT_VIEW || list[*psel].ch == ACT_ZOOM || list[*psel].ch == ACT_SFX)
+            if (list[*psel].ch == ACT_VIEW || list[*psel].ch == ACT_ZOOM ||
+                list[*psel].ch == ACT_MINIMAP || list[*psel].ch == ACT_SFX)
             {
                 rf_cmd_run(&list[*psel]);
                 return TRUE;
