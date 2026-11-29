@@ -152,6 +152,12 @@ void home_ui(void)
 
     _ui(&context);
     shop_set_highlight_slot(0);
+#ifdef RETROFW
+    rf_shop_state.active = FALSE;
+    rf_shop_state.subprompt = FALSE;
+    rf_shop_state.inv = NULL;
+    rf_shop_state.shop = NULL;
+#endif
 }
 
 void museum_ui(void)
@@ -164,6 +170,12 @@ void museum_ui(void)
 
     _ui(&context);
     shop_set_highlight_slot(0);
+#ifdef RETROFW
+    rf_shop_state.active = FALSE;
+    rf_shop_state.subprompt = FALSE;
+    rf_shop_state.inv = NULL;
+    rf_shop_state.shop = NULL;
+#endif
 }
 
 static void _ui(_ui_context_ptr context)
@@ -198,6 +210,20 @@ static void _ui(_ui_context_ptr context)
         }
 
         shop_set_highlight_slot(context->cur);
+#ifdef RETROFW
+        rf_shop_state.active = TRUE;
+        rf_shop_state.is_home = (inv_loc(context->inv) == INV_HOME);
+        rf_shop_state.is_museum = (inv_loc(context->inv) == INV_MUSEUM);
+        rf_shop_state.subprompt = FALSE;
+        rf_shop_state.inv = context->inv;
+        rf_shop_state.cur = context->cur;
+        rf_shop_state.top = context->top;
+        rf_shop_state.page_size = context->page_size;
+        rf_shop_state.shop = NULL;
+        rf_shop_state.owner_purse = 0;
+        my_strcpy(rf_shop_state.title, rf_shop_state.is_museum ? "Royal Museum" : "Your Home", sizeof(rf_shop_state.title));
+        my_strcpy(rf_shop_state.owner, rf_shop_state.is_museum ? "Display Collection" : "Safe Storage", sizeof(rf_shop_state.owner));
+#endif
         _display(context);
 
         cmd = inkey_special(TRUE);
@@ -238,6 +264,9 @@ static void _ui(_ui_context_ptr context)
             }
             continue;
         }
+#ifdef RETROFW
+        rf_shop_state.subprompt = TRUE;
+#endif
         pack_lock();
         if (cmd == '\r' || cmd == '\n')
         {
@@ -251,6 +280,10 @@ static void _ui(_ui_context_ptr context)
         {
             switch (cmd)
             {
+            case KTRL('B'):
+                if (context->cur >= 1 && context->cur <= max && !rf_shop_state.is_museum)
+                    _get_slot(context, context->cur);
+                break;
             case 'g': case 'b': case 'p':  _get(context); break;
             case 'd': case 's': case '*':  _drop(context); break;
             case 'x': _examine(context); break;

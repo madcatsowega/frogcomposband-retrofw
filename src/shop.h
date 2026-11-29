@@ -41,6 +41,26 @@ extern void     shop_display_inv(doc_ptr doc, inv_ptr inv, slot_t top, int page_
 extern void     shop_set_highlight_slot(slot_t slot);
 extern void     shop_save(shop_ptr shop, savefile_ptr file);
 
+#ifdef RETROFW
+typedef struct {
+    bool     active;
+    bool     is_home;
+    bool     is_museum;
+    bool     subprompt;
+    inv_ptr  inv;
+    slot_t   cur;
+    slot_t   top;
+    int      page_size;
+    char     title[64];
+    char     owner[64];
+    int      owner_purse;
+    shop_ptr shop;
+} rf_shop_state_t;
+
+extern rf_shop_state_t rf_shop_state;
+extern int rf_shop_item_price(obj_ptr obj);
+#endif
+
 
 /************************************************************************
  * Towns

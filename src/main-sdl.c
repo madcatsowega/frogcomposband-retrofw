@@ -87,6 +87,13 @@ static const char *zoom_names[ZOOM_COUNT] = {
 #define ACT_OVERMAP   (-6)
 #define ACT_REST_FULL (-7)
 #define ACT_MINIMAP   (-8)
+#define ACT_GEAR      (-9)
+#define ACT_CHARSHEET (-10)
+#define ACT_SPELL     (-11)
+#define ACT_POWER     (-12)
+#define ACT_MON_LORE  (-13)
+#define ACT_MSGLOG    (-14)
+#define ACT_TEXTMODE  (-15)
 
 /* Exported from src/obj_prompt.c so tiles yield cleanly to Unified Gear */
 extern bool rf_obj_prompt_active;
@@ -103,7 +110,16 @@ typedef enum {
     RF_UI_SYS,
     RF_UI_HELP,
     RF_UI_OVERMAP,
-    RF_UI_WHEEL_BIND
+    RF_UI_WHEEL_BIND,
+    RF_UI_GEAR,
+    RF_UI_ITEM_ACT,
+    RF_UI_ITEM_INFO,
+    RF_UI_SHOP_ACT,
+    RF_UI_CHARSHEET,
+    RF_UI_SPELL,
+    RF_UI_MON_INFO,
+    RF_UI_MSGLOG,
+    RF_UI_WHEEL_PICK
 } rf_ui_mode_t;
 
 static rf_ui_mode_t rf_ui = RF_UI_NONE;
@@ -111,6 +127,8 @@ static int rf_view = VIEW_DCSS;
 static int rf_zoom = ZOOM_MEDIUM;
 static int rf_sfx  = 1;
 static int rf_minimap = 1;
+static int rf_text_mode = 0; /* 0 = Auto 80-col (Birth/Help), 1 = 60-col Bold, 2 = 80-col Wide */
+static int term_is_80col = 0;
 
 /* ========================================================================= */
 /* SDL2 / GC200 Video & Font State                                           */
@@ -121,6 +139,7 @@ static SDL_Surface  *term_surf = NULL;
 static SDL_Texture  *term_tex  = NULL;
 static int term_dirty = 1;
 
+static TTF_Font *term_ttf_8x12 = NULL;
 static TTF_Font *term_ttf = NULL;
 static TTF_Font *hud_ttf  = NULL;
 static int term_cw = 8, term_ch = 12;
@@ -229,6 +248,7 @@ static int omap_cx = 0, omap_cy = 0;
 /* Visual 4-slot Hold-Y Quick-Action Wheel (0=Up, 1=Right, 2=Down, 3=Left) */
 #define WHEEL_CMD   0
 #define WHEEL_ITEM  1
+#define WHEEL_SPELL 2
 typedef struct {
     int  kind;          /* WHEEL_CMD or WHEEL_ITEM */
     char label[20];
@@ -266,6 +286,11 @@ static void stop_auto_move(void);
 static void start_auto_explore(void);
 static void start_auto_travel(int tx, int ty);
 static void auto_step_tick(void);
+static int  resolve_hero_dcss_tile(void);
+static bool resolve_hero_abolt_rc(abolt_rc_t *out);
+static void render_location_banner(void);
+static void rf_push_char(int ch);
+static void rf_push_ctrl(int ch);
 
 /* ========================================================================= */
 /* Preferences Persistence (rfplus.cfg in ANGBAND_DIR_USER)                  */
@@ -288,6 +313,7 @@ static void rf_save_prefs(void)
     fprintf(fp, "zoom=%d\n", rf_zoom);
     fprintf(fp, "sfx=%d\n", rf_sfx);
     fprintf(fp, "minimap=%d\n", rf_minimap);
+    fprintf(fp, "textmode=%d\n", rf_text_mode);
     for (i = 0; i < 4; i++)
     {
         fprintf(fp, "wheel%d=%d|%d|%d|%s|%s\n",
@@ -324,6 +350,11 @@ static void rf_load_prefs(void)
         else if (strncmp(line, "minimap=", 8) == 0)
         {
             rf_minimap = atoi(line + 8) ? 1 : 0;
+        }
+        else if (strncmp(line, "textmode=", 9) == 0)
+        {
+            int tm = atoi(line + 9);
+            if (tm >= 0 && tm <= 2) rf_text_mode = tm;
         }
         else if (strncmp(line, "wheel", 5) == 0 && line[5] >= '0' && line[5] <= '3' && line[6] == '=')
         {
@@ -967,6 +998,38 @@ static int load_abolt_atlas(void)
     return 1;
 }
 
+static int abolt_gaps_filled = 0;
+static void abolt_fill_mon_gaps_once(void)
+{
+    abolt_rc_t by_ca[128][16];
+    abolt_rc_t by_c[128];
+    int r;
+    if (abolt_gaps_filled || !abolt_loaded || !r_info || max_r_idx <= 0) return;
+    memset(by_ca, 0, sizeof(by_ca));
+    memset(by_c, 0, sizeof(by_c));
+    for (r = 1; r < max_r_idx && r < MAX_DCSS_MON; r++)
+    {
+        unsigned char dc = (unsigned char)r_info[r].d_char;
+        byte da = (byte)(r_info[r].d_attr & 0x0F);
+        if (abolt_mon[r].ok && dc < 128)
+        {
+            if (!by_ca[dc][da].ok) by_ca[dc][da] = abolt_mon[r];
+            if (!by_c[dc].ok)      by_c[dc] = abolt_mon[r];
+        }
+    }
+    for (r = 1; r < max_r_idx && r < MAX_DCSS_MON; r++)
+    {
+        unsigned char dc = (unsigned char)r_info[r].d_char;
+        byte da = (byte)(r_info[r].d_attr & 0x0F);
+        if (!abolt_mon[r].ok && dc < 128)
+        {
+            if (by_ca[dc][da].ok) abolt_mon[r] = by_ca[dc][da];
+            else if (by_c[dc].ok) abolt_mon[r] = by_c[dc];
+        }
+    }
+    abolt_gaps_filled = 1;
+}
+
 static void blit_abolt_tile(byte row, byte col, int dx, int dy, int dw, int dh, Uint8 mr, Uint8 mg, Uint8 mb)
 {
     SDL_Rect src, dst;
@@ -1004,16 +1067,53 @@ static int current_dcss_biome(void)
     }
 }
 
+/* Dynamic 80-col (6x12) vs 60-col Bold (8x12) text mode for crisp Birth & Help screens */
+static void sync_term_font_mode(void)
+{
+    int want_80 = 0;
+    int a, c;
+    if (!term_ttf_8x12 || !hud_ttf || !term_surf) return;
+    if (rf_text_mode == 2) want_80 = 1;
+    else if (rf_text_mode == 1) want_80 = 0;
+    else want_80 = (birth_hack || screen_is_saved() || !character_generated) ? 1 : 0;
+
+    if (want_80 == term_is_80col) return;
+    term_is_80col = want_80;
+    term_ttf = want_80 ? hud_ttf : term_ttf_8x12;
+    term_cw  = want_80 ? 6 : 8;
+    term_ch  = 12;
+    term_cols = TERM_W / term_cw; /* 80 or 60 */
+    term_rows = TERM_H / term_ch; /* 26 */
+
+    for (a = 0; a < 16; a++)
+        for (c = 0; c < 96; c++)
+            if (term_glyph_cache[a][c])
+            {
+                SDL_FreeSurface(term_glyph_cache[a][c]);
+                term_glyph_cache[a][c] = NULL;
+            }
+
+    SDL_FillRect(term_surf, NULL, SDL_MapRGBA(term_surf->format, 0, 0, 0, 255));
+    term_dirty = 1;
+    if (angband_term[0] == &main_term)
+    {
+        term *old = Term;
+        Term_activate(&main_term);
+        (void)Term_resize(term_cols, term_rows);
+        if (old && old != &main_term) Term_activate(old);
+    }
+}
+
 /* True when an in-core full-screen text menu / birth / shop / gear screen is open.
  * NOTE: Does NOT check !inkey_flag! inkey_flag is FALSE during every move/turn redraw. */
 static bool rf_in_text_screen(void)
 {
     if (birth_hack) return TRUE;
     if (!character_generated || !character_dungeon) return TRUE;
+    if (rf_shop_state.active && !rf_shop_state.subprompt) return FALSE;
     if (character_icky) return TRUE;
     if (screen_is_saved()) return TRUE;
     if (rf_obj_prompt_active) return TRUE;
-    if (p_ptr->wild_mode) return TRUE;
     return FALSE;
 }
 
@@ -1163,11 +1263,22 @@ static void get_smart_action(smart_act_t *act)
         act->cmd_ch = '<';
         return;
     }
-    /* 2. Standing on an item */
+    /* 2. Standing on an item (or pile of items -> Graphical Floor Loot!) */
     if (c_ptr->o_idx)
     {
-        my_strcpy(act->label, "A:Pick Up", sizeof(act->label));
-        act->cmd_ch = 'g';
+        int cnt = 0;
+        s16b oi = c_ptr->o_idx;
+        while (oi > 0 && cnt < 9) { cnt++; oi = o_list[oi].next_o_idx; }
+        if (cnt > 1)
+        {
+            sprintf(act->label, "A:Loot (%d)", cnt);
+            act->cmd_ch = ACT_GEAR;
+        }
+        else
+        {
+            my_strcpy(act->label, "A:Pick Up", sizeof(act->label));
+            act->cmd_ch = 'g';
+        }
         return;
     }
     /* 3. Adjacent visible hostile monster -> bump-attack */
@@ -1661,6 +1772,13 @@ static void wheel_fire_slot(int idx)
         }
         return;
     }
+    if (ws->kind == WHEEL_SPELL)
+    {
+        if (ws->cmd_ch > 0) (void)Term_keypress(ws->cmd_ch);
+        if (ws->tval > 0)   (void)Term_keypress(ws->tval);
+        if (ws->match[0])   (void)Term_keypress((unsigned char)ws->match[0]);
+        return;
+    }
     /* WHEEL_ITEM: locate in pack and trigger command + slot label */
     {
         int cnt = 0;
@@ -1757,6 +1875,7 @@ static void render_25d_map(void)
     SDL_Rect clip;
     Uint32 now = SDL_GetTicks();
 
+    abolt_fill_mon_gaps_once();
     track_combat_fx();
 
     /* Center on target/look cursor if targeting */
@@ -1788,14 +1907,24 @@ static void render_25d_map(void)
 
             if (!in_bounds2(gy, gx)) continue;
             c_ptr = &cave[gy][gx];
-            if (!(c_ptr->info & (CAVE_MARK | CAVE_VIEW))) continue;
+            if (!p_ptr->wild_mode && !(c_ptr->info & (CAVE_MARK | CAVE_VIEW))) continue;
+            if (p_ptr->wild_mode && !(c_ptr->info & (CAVE_MARK | CAVE_VIEW))) continue;
 
-            fidx = c_ptr->feat;
-            if (f_info[fidx].mimic) fidx = f_info[fidx].mimic;
+            fidx = get_feat_mimic(c_ptr);
+            if (fidx < 0 || fidx >= max_f_idx) fidx = c_ptr->feat;
             seen = (c_ptr->info & CAVE_VIEW) ? 1 : 0;
             glow = (c_ptr->info & CAVE_GLOW) ? 1 : 0;
             lite = (c_ptr->info & (CAVE_LITE | CAVE_MNLT)) ? 1 : 0;
-            compute_tile_lighting(gx, gy, seen, glow, lite, &mr, &mg, &mb);
+            if (p_ptr->wild_mode)
+            {
+                if (is_daytime()) { mr = 245; mg = 248; mb = 238; }
+                else              { mr = 148; mg = 165; mb = 210; }
+                if (!seen)        { mr = (Uint8)((mr * 72) / 100); mg = (Uint8)((mg * 74) / 100); mb = (Uint8)((mb * 82) / 100); }
+            }
+            else
+            {
+                compute_tile_lighting(gx, gy, seen, glow, lite, &mr, &mg, &mb);
+            }
 
             /* 1. Terrain floor / wall */
             if (use_dcss)
@@ -1853,23 +1982,27 @@ static void render_25d_map(void)
                 }
             }
 
-            /* 3. Player Sprite */
+            /* 3. Player Sprite (Live Monster-Race / Possessor / Mimic / Polymorph Sync!) */
             if (gx == px && gy == py)
             {
                 int sp_h = (th * 116) / 100;
                 int sp_y = py_scr + th - sp_h;
-                /* Soft ground shadow + subtle golden hero ring */
-                fill_rect(px_scr + 2, py_scr + th - 7, tw - 4, 6, 0, 0, 0, 125);
-                draw_box(px_scr + 1, py_scr + th - 8, tw - 2, 7, 240, 200, 80, 120);
+                int is_shifted = (p_ptr->current_r_idx > 0 || p_ptr->mimic_form != MIMIC_NONE);
+                /* Soft ground shadow + golden/emerald hero ring so hero is always unmistakable */
+                fill_rect(px_scr + 2, py_scr + th - 7, tw - 4, 6, 0, 0, 0, 130);
+                draw_box(px_scr + 1, py_scr + th - 8, tw - 2, 7,
+                         is_shifted ? 90 : 240, is_shifted ? 245 : 200, is_shifted ? 175 : 80, 170);
                 if (use_dcss)
                 {
-                    int ptid = (p_ptr->prace < MAX_DCSS_RACE && dcss_race_tile[p_ptr->prace] > 0)
-                               ? dcss_race_tile[p_ptr->prace] : dcss_ui_hero;
-                    blit_dcss_tile(ptid, px_scr, sp_y, tw, sp_h, 255, 255, 255);
+                    blit_dcss_tile(resolve_hero_dcss_tile(), px_scr, sp_y, tw, sp_h, 255, 255, 255);
                 }
-                else if (abolt_player.ok)
+                else
                 {
-                    blit_abolt_tile(abolt_player.row, abolt_player.col, px_scr, sp_y, tw, sp_h, 255, 255, 255);
+                    abolt_rc_t hrc;
+                    if (resolve_hero_abolt_rc(&hrc))
+                        blit_abolt_tile(hrc.row, hrc.col, px_scr, sp_y, tw, sp_h, 255, 255, 255);
+                    else if (dcss_loaded)
+                        blit_dcss_tile(resolve_hero_dcss_tile(), px_scr, sp_y, tw, sp_h, 255, 255, 255);
                 }
             }
 
@@ -2024,7 +2157,7 @@ static void render_minimap(void)
             py0 = my + 2 + (gy - (py - rad_y)) * 2;
             if (px0 >= mx + mw - 2 || py0 >= my + mh - 2) continue;
 
-            f_ptr = &f_info[c_ptr->feat];
+            f_ptr = &f_info[get_feat_mimic(c_ptr)];
             if (gx == px && gy == py)
                 fill_rect(px0, py0, 2, 4, 80, 255, 110, 255);
             else if (c_ptr->m_idx > 0 && m_list[c_ptr->m_idx].ml)
@@ -2101,6 +2234,8 @@ static void render_map_alerts_and_target(void)
                   (m->hp * 3 < m->maxhp) ? 245 : 230,
                   (m->hp * 3 < m->maxhp) ? 55 : 145, 45, 255);
     }
+
+    render_location_banner();
 }
 
 /* ========================================================================= */
@@ -2194,16 +2329,68 @@ static void render_hud(void)
     sprintf(buf, "SP %ld/%ld", (long)p_ptr->csp, (long)p_ptr->msp);
     hud_text_sm(10, RF_H - HUD_BOT_H + 29, 255, 255, 255, buf, 16);
 
-    /* Smart Context 'A' Pill */
+    /* Smart Context 'A' Pill (top-center) */
     get_smart_action(&act);
-    fill_rect(116, RF_H - HUD_BOT_H + 6, 98, 20, 28, 72, 54, 255);
-    draw_box(116, RF_H - HUD_BOT_H + 6, 98, 20, 120, 225, 155, 235);
-    hud_text_sm(122, RF_H - HUD_BOT_H + 7, 240, 255, 235, act.label, 15);
+    fill_rect(114, RF_H - HUD_BOT_H + 6, 98, 20, 28, 72, 54, 255);
+    draw_box(114, RF_H - HUD_BOT_H + 6, 98, 20, 120, 225, 155, 235);
+    hud_text_sm(120, RF_H - HUD_BOT_H + 7, 240, 255, 235, act.label, 15);
 
-    /* Quick button hints */
-    hud_text_sm(116, RF_H - HUD_BOT_H + 30, 185, 200, 220, "Y:Gear/Wheel  X:Magic", 24);
-    hud_text_sm(220, RF_H - HUD_BOT_H + 8,  215, 200, 140, "L:Diag R:Run", 16);
-    hud_text_sm(220, RF_H - HUD_BOT_H + 30, 185, 200, 220, "Sel:Hub St:Sys", 16);
+    /* Center-Bottom Vital: Level + Speed (or Hungry/Weak warning) */
+    {
+        int spd = p_ptr->pspeed - 110;
+        if (p_ptr->food < PY_FOOD_ALERT)
+        {
+            sprintf(buf, "Lv%-2d %s", p_ptr->lev,
+                    (p_ptr->food < PY_FOOD_WEAK) ? "WEAK!" : "HUNGRY");
+            hud_text_sm(116, RF_H - HUD_BOT_H + 30, 255, 175, 70, buf, 16);
+        }
+        else if (spd != 0)
+        {
+            sprintf(buf, "Lv%-2d Spd%+d", p_ptr->lev, spd);
+            hud_text_sm(116, RF_H - HUD_BOT_H + 30,
+                        (spd > 0) ? 120 : 245, (spd > 0) ? 235 : 150, (spd > 0) ? 255 : 95, buf, 16);
+        }
+        else
+        {
+            sprintf(buf, "Lv%-2d Spd 0", p_ptr->lev);
+            hud_text_sm(116, RF_H - HUD_BOT_H + 30, 185, 205, 225, buf, 16);
+        }
+    }
+
+    /* Right Column Vitals: AC & Depth (top) + XP Progress Bar (bottom) */
+    {
+        int ac_tot = p_ptr->dis_ac + p_ptr->dis_to_a;
+        int xp_pct = 100;
+        int xp_w;
+        if (p_ptr->lev < PY_MAX_LEVEL)
+        {
+            s32b cur_base = (p_ptr->lev > 1) ? (s32b)exp_requirement(p_ptr->lev - 1) : 0;
+            s32b nxt_req  = (s32b)exp_requirement(p_ptr->lev);
+            if (nxt_req > cur_base)
+            {
+                s32b num = p_ptr->exp - cur_base;
+                if (num < 0) num = 0;
+                xp_pct = (int)((num * 100L) / (nxt_req - cur_base));
+                if (xp_pct > 100) xp_pct = 100;
+            }
+        }
+        if (p_ptr->wild_mode)
+            sprintf(buf, "AC:%-3d Wild", ac_tot);
+        else if (dun_level > 0)
+            sprintf(buf, "AC:%-3d %dft", ac_tot, dun_level * 50);
+        else
+            sprintf(buf, "AC:%-3d Town", ac_tot);
+        hud_text_sm(218, RF_H - HUD_BOT_H + 7, 175, 225, 250, buf, 16);
+
+        xp_w = (94 * xp_pct) / 100;
+        if (xp_w < 0) xp_w = 0;
+        if (xp_w > 94) xp_w = 94;
+        fill_rect(218, RF_H - HUD_BOT_H + 29, 94, 18, 18, 36, 26, 255);
+        fill_rect(218, RF_H - HUD_BOT_H + 29, xp_w, 18, 52, 165, 115, 255);
+        draw_box(218, RF_H - HUD_BOT_H + 29, 94, 18, 95, 125, 110, 160);
+        sprintf(buf, "XP %d%%", xp_pct);
+        hud_text_sm(224, RF_H - HUD_BOT_H + 29, 235, 255, 240, buf, 14);
+    }
 }
 
 /* ========================================================================= */
@@ -2224,10 +2411,12 @@ typedef struct { const char *title; const rf_cmd_t *cmds; int n; } rf_cmd_page_t
 static const rf_cmd_t rf_cmds_action[] = {
     { "Auto-Explore Level    (R+A)", ACT_AUTOEXP,   FALSE },
     { "Dungeon Map / Travel    (M)", ACT_OVERMAP,   FALSE },
+    { "Character Sheet         (C)", ACT_CHARSHEET, FALSE },
+    { "Monster Lore Card          ", ACT_MON_LORE,  FALSE },
+    { "Message Log          Ctrl-P", ACT_MSGLOG,    FALSE },
     { "Rest until Healed      (R*)", ACT_REST_FULL, FALSE },
+    { "Unified Gear (Inv/Eq)   (Y)", ACT_GEAR,      FALSE },
     { "Search Area             (s)", 's',           FALSE },
-    { "Character Sheet         (C)", 'C',           FALSE },
-    { "Message Log          Ctrl-P", 'p',           TRUE  },
     { "Quest Status         Ctrl-Q", 'q',           TRUE  },
     { "Knowledge Browser       (~)", '~',           FALSE },
     { "Wait 1 Turn             (,)", ',',           FALSE },
@@ -2236,46 +2425,49 @@ static const int rf_n_action = (int)(sizeof rf_cmds_action / sizeof rf_cmds_acti
 
 /* X: Magic, Powers & Tactical */
 static const rf_cmd_t rf_cmds_qmagic[] = {
-    { "Cast Spell / Pray       (m)", 'm', FALSE },
-    { "Racial / Class Power    (U)", 'U', FALSE },
-    { "Look Around             (l)", 'l', FALSE },
-    { "Target Monster          (*)", '*', FALSE },
-    { "Fire Bow / Ammo         (f)", 'f', FALSE },
-    { "Aim Wand                (a)", 'a', FALSE },
-    { "Zap Rod                 (z)", 'z', FALSE },
-    { "Use Staff               (u)", 'u', FALSE },
-    { "Activate Equipment      (A)", 'A', FALSE },
-    { "Browse Spellbook        (b)", 'b', FALSE },
-    { "Study New Spell         (G)", 'G', FALSE },
-    { "Pet Commands            (p)", 'p', FALSE },
+    { "Cast Spell / Pray       (m)", ACT_SPELL,     FALSE },
+    { "Racial / Class Powers   (U)", ACT_POWER,     FALSE },
+    { "Monster Lore Card          ", ACT_MON_LORE,  FALSE },
+    { "Look Around             (l)", 'l',           FALSE },
+    { "Target Monster          (*)", '*',           FALSE },
+    { "Fire Bow / Ammo         (f)", 'f',           FALSE },
+    { "Aim Wand                (a)", 'a',           FALSE },
+    { "Zap Rod                 (z)", 'z',           FALSE },
+    { "Use Staff               (u)", 'u',           FALSE },
+    { "Activate Equipment      (A)", 'A',           FALSE },
+    { "Study New Spell         (G)", 'G',           FALSE },
+    { "Pet Commands            (p)", 'p',           FALSE },
 };
 static const int rf_n_qmagic = (int)(sizeof rf_cmds_qmagic / sizeof rf_cmds_qmagic[0]);
 
 /* Start: System & Display Menu (dynamic labels rebuilt on draw) */
-static rf_cmd_t rf_cmds_sys[10];
-static int rf_n_sys = 10;
+static rf_cmd_t rf_cmds_sys[11];
+static int rf_n_sys = 11;
 static void rebuild_sys_menu(void)
 {
+    static const char *tmodes[3] = { "Auto 80-col", "60-col Bold", "80-col Wide" };
     sprintf(rf_cmds_sys[0].name, "View: %s", view_names[rf_view]);
     rf_cmds_sys[0].ch = ACT_VIEW;    rf_cmds_sys[0].ctrl = FALSE;
     sprintf(rf_cmds_sys[1].name, "Zoom: %s", zoom_names[rf_zoom]);
     rf_cmds_sys[1].ch = ACT_ZOOM;    rf_cmds_sys[1].ctrl = FALSE;
     sprintf(rf_cmds_sys[2].name, "Minimap: %s", rf_minimap ? "On" : "Off");
     rf_cmds_sys[2].ch = ACT_MINIMAP; rf_cmds_sys[2].ctrl = FALSE;
-    sprintf(rf_cmds_sys[3].name, "Sound SFX: %s", rf_sfx ? "On" : "Off");
-    rf_cmds_sys[3].ch = ACT_SFX;     rf_cmds_sys[3].ctrl = FALSE;
-    my_strcpy(rf_cmds_sys[4].name, "Controls Help", 44);
-    rf_cmds_sys[4].ch = ACT_HELP;    rf_cmds_sys[4].ctrl = FALSE;
-    my_strcpy(rf_cmds_sys[5].name, "Game Options             (=)", 44);
-    rf_cmds_sys[5].ch = '=';         rf_cmds_sys[5].ctrl = FALSE;
-    my_strcpy(rf_cmds_sys[6].name, "Game Help                (?)", 44);
-    rf_cmds_sys[6].ch = '?';         rf_cmds_sys[6].ctrl = FALSE;
-    my_strcpy(rf_cmds_sys[7].name, "Save Game             Ctrl-S", 44);
-    rf_cmds_sys[7].ch = 's';         rf_cmds_sys[7].ctrl = TRUE;
-    my_strcpy(rf_cmds_sys[8].name, "Save and Quit         Ctrl-X", 44);
-    rf_cmds_sys[8].ch = 'x';         rf_cmds_sys[8].ctrl = TRUE;
-    my_strcpy(rf_cmds_sys[9].name, "Abandon / Quit           (Q)", 44);
-    rf_cmds_sys[9].ch = 'Q';         rf_cmds_sys[9].ctrl = FALSE;
+    sprintf(rf_cmds_sys[3].name, "Text Mode: %s", tmodes[rf_text_mode % 3]);
+    rf_cmds_sys[3].ch = ACT_TEXTMODE; rf_cmds_sys[3].ctrl = FALSE;
+    sprintf(rf_cmds_sys[4].name, "Sound SFX: %s", rf_sfx ? "On" : "Off");
+    rf_cmds_sys[4].ch = ACT_SFX;     rf_cmds_sys[4].ctrl = FALSE;
+    my_strcpy(rf_cmds_sys[5].name, "Controls Help", 44);
+    rf_cmds_sys[5].ch = ACT_HELP;    rf_cmds_sys[5].ctrl = FALSE;
+    my_strcpy(rf_cmds_sys[6].name, "Game Options             (=)", 44);
+    rf_cmds_sys[6].ch = '=';         rf_cmds_sys[6].ctrl = FALSE;
+    my_strcpy(rf_cmds_sys[7].name, "Game Help                (?)", 44);
+    rf_cmds_sys[7].ch = '?';         rf_cmds_sys[7].ctrl = FALSE;
+    my_strcpy(rf_cmds_sys[8].name, "Save Game             Ctrl-S", 44);
+    rf_cmds_sys[8].ch = 's';         rf_cmds_sys[8].ctrl = TRUE;
+    my_strcpy(rf_cmds_sys[9].name, "Save and Quit         Ctrl-X", 44);
+    rf_cmds_sys[9].ch = 'x';         rf_cmds_sys[9].ctrl = TRUE;
+    my_strcpy(rf_cmds_sys[10].name, "Abandon / Quit           (Q)", 44);
+    rf_cmds_sys[10].ch = 'Q';        rf_cmds_sys[10].ctrl = FALSE;
 }
 
 /* R: Full Command Browser (4 pages) */
@@ -2309,22 +2501,23 @@ static const rf_cmd_t rf_cmds_items[] = {
     { "Inscribe               ({)", '{', FALSE },
 };
 static const rf_cmd_t rf_cmds_magic[] = {
-    { "Cast / Pray            (m)", 'm', FALSE },
-    { "Racial / Class Power   (U)", 'U', FALSE },
-    { "Browse Spellbook       (b)", 'b', FALSE },
-    { "Study New Spell        (G)", 'G', FALSE },
-    { "Pet Commands           (p)", 'p', FALSE },
+    { "Cast / Pray            (m)", ACT_SPELL,     FALSE },
+    { "Racial / Class Power   (U)", ACT_POWER,     FALSE },
+    { "Monster Lore Card         ", ACT_MON_LORE,  FALSE },
+    { "Browse Spellbook       (b)", 'b',           FALSE },
+    { "Study New Spell        (G)", 'G',           FALSE },
+    { "Pet Commands           (p)", 'p',           FALSE },
 };
 static const rf_cmd_t rf_cmds_info[] = {
-    { "Character Sheet        (C)", 'C', FALSE },
-    { "Dungeon Map            (M)", 'M', FALSE },
-    { "Messages            Ctrl-P", 'p', TRUE  },
-    { "Quest Status        Ctrl-Q", 'q', TRUE  },
-    { "Knowledge              (~)", '~', FALSE },
-    { "Options                (=)", '=', FALSE },
-    { "Redraw Screen       Ctrl-R", 'r', TRUE  },
-    { "Save Game           Ctrl-S", 's', TRUE  },
-    { "Save & Quit         Ctrl-X", 'x', TRUE  },
+    { "Character Sheet        (C)", ACT_CHARSHEET, FALSE },
+    { "Dungeon Map / Travel   (M)", ACT_OVERMAP,   FALSE },
+    { "Messages            Ctrl-P", ACT_MSGLOG,    FALSE },
+    { "Quest Status        Ctrl-Q", 'q',           TRUE  },
+    { "Knowledge              (~)", '~',           FALSE },
+    { "Options                (=)", '=',           FALSE },
+    { "Redraw Screen       Ctrl-R", 'r',           TRUE  },
+    { "Save Game           Ctrl-S", 's',           TRUE  },
+    { "Save & Quit         Ctrl-X", 'x',           TRUE  },
 };
 static const rf_cmd_page_t rf_cmd_pages[] = {
     { "Common", rf_cmds_common, (int)(sizeof rf_cmds_common / sizeof rf_cmds_common[0]) },
@@ -2425,14 +2618,17 @@ static void render_overmap_overlay(void)
             pw  = (mw / cw) + 1; if (pw < 2) pw = 2;
             ph  = (mh / ch) + 1; if (ph < 4) ph = 4;
 
-            if (gx == px && gy == py) { r = 80; g = 255; b = 120; }
-            else if (c_ptr->m_idx > 0 && m_list[c_ptr->m_idx].ml) { r = 255; g = 65; b = 65; }
-            else if (have_flag(f_info[c_ptr->feat].flags, FF_STAIRS)) { r = 255; g = 230; b = 60; }
-            else if (have_flag(f_info[c_ptr->feat].flags, FF_STORE)) { r = 100; g = 220; b = 255; }
-            else if (have_flag(f_info[c_ptr->feat].flags, FF_WALL)) { r = 110; g = 120; b = 145; }
-            else if (have_flag(f_info[c_ptr->feat].flags, FF_DOOR)) { r = 200; g = 145; b = 70; }
-            else if (c_ptr->o_idx) { r = 240; g = 175; b = 255; }
-            else { r = 42; g = 52; b = 68; }
+            {
+                feature_type *f_ptr = &f_info[get_feat_mimic(c_ptr)];
+                if (gx == px && gy == py) { r = 80; g = 255; b = 120; }
+                else if (c_ptr->m_idx > 0 && m_list[c_ptr->m_idx].ml) { r = 255; g = 65; b = 65; }
+                else if (have_flag(f_ptr->flags, FF_STAIRS)) { r = 255; g = 230; b = 60; }
+                else if (have_flag(f_ptr->flags, FF_STORE)) { r = 100; g = 220; b = 255; }
+                else if (have_flag(f_ptr->flags, FF_WALL)) { r = 110; g = 120; b = 145; }
+                else if (have_flag(f_ptr->flags, FF_DOOR)) { r = 200; g = 145; b = 70; }
+                else if (c_ptr->o_idx) { r = 240; g = 175; b = 255; }
+                else { r = 42; g = 52; b = 68; }
+            }
             fill_rect(px0, py0, pw, ph, r, g, b, 255);
         }
     }
@@ -2446,9 +2642,22 @@ static void render_overmap_overlay(void)
     hud_text_sm(14, RF_H - 46, 185, 210, 235, "D-pad:Move Cursor  A:Auto-Travel Here  B:Close", 50);
 }
 
+#include "main-sdl-ui.h"
+
 static void render_ui_overlay(void)
 {
     int i, j;
+
+    /* Live Town Shop / Home / Museum Storefront over 2.5D town */
+    if (rf_shop_state.active && !rf_shop_state.subprompt)
+    {
+        render_shop_overlay();
+        if (rf_ui == RF_UI_SHOP_ACT)
+            render_shop_act_overlay();
+        else if (rf_ui == RF_UI_ITEM_INFO)
+            render_item_info_overlay();
+        return;
+    }
 
     if (rf_y_wheel_vis && rf_ui == RF_UI_NONE)
     {
@@ -2456,6 +2665,15 @@ static void render_ui_overlay(void)
         return;
     }
     if (rf_ui == RF_UI_NONE) return;
+
+    if (rf_ui == RF_UI_GEAR)       { render_gear_overlay(); return; }
+    if (rf_ui == RF_UI_ITEM_ACT)   { render_item_act_overlay(); return; }
+    if (rf_ui == RF_UI_ITEM_INFO)  { render_item_info_overlay(); return; }
+    if (rf_ui == RF_UI_CHARSHEET)  { render_charsheet_overlay(); return; }
+    if (rf_ui == RF_UI_SPELL)      { render_spell_overlay(); return; }
+    if (rf_ui == RF_UI_MON_INFO)   { render_mon_lore_overlay(); return; }
+    if (rf_ui == RF_UI_MSGLOG)     { render_msglog_overlay(); return; }
+    if (rf_ui == RF_UI_WHEEL_PICK) { render_wheel_pick_overlay(); return; }
 
     if (rf_ui == RF_UI_OVERMAP)
     {
@@ -2601,6 +2819,8 @@ static void present_all(void)
     Uint32 now = SDL_GetTicks();
     if (!sdl_ren) return;
 
+    sync_term_font_mode();
+
     /* Enforce >=18 ms between GC200 flips (prevents LCDC non-blocking scanout blip!) */
     if (last_present_ms != 0 && (now - last_present_ms) < 18)
     {
@@ -2613,9 +2833,12 @@ static void present_all(void)
     if (is_map_graphical_active())
     {
         render_25d_map();
-        render_minimap();
-        render_map_alerts_and_target();
-        render_hud();
+        if (!(rf_shop_state.active && !rf_shop_state.subprompt))
+        {
+            render_minimap();
+            render_map_alerts_and_target();
+            render_hud();
+        }
     }
     else
     {
@@ -2804,6 +3027,13 @@ bool rf_title_select_save(bool *new_game_out)
                     /* Start a brand new hero without touching any existing savefile */
                     char fresh[64];
                     int k = 1;
+                    /* Engage 80-col Birth font immediately if Auto/80-col */
+                    if (rf_text_mode != 1)
+                    {
+                        birth_hack = TRUE;
+                        sync_term_font_mode();
+                        birth_hack = FALSE;
+                    }
                     for (k = 1; k < 999; k++)
                     {
                         char probe[1024];
@@ -2918,6 +3148,14 @@ static void rf_cmd_run(const rf_cmd_t *c)
         present_all();
         return;
     }
+    if (c->ch == ACT_TEXTMODE)
+    {
+        rf_text_mode = (rf_text_mode + 1) % 3;
+        sync_term_font_mode();
+        rf_save_prefs();
+        present_all();
+        return;
+    }
     if (c->ch == ACT_SFX)
     {
         rf_sfx = !rf_sfx;
@@ -2928,6 +3166,12 @@ static void rf_cmd_run(const rf_cmd_t *c)
     }
 
     rf_ui = RF_UI_NONE;
+    if (c->ch == ACT_GEAR)      { ui_open_gear(GEAR_TAB_PACK); return; }
+    if (c->ch == ACT_CHARSHEET) { ui_char_tab = 0; rf_ui = RF_UI_CHARSHEET; present_all(); return; }
+    if (c->ch == ACT_SPELL)     { ui_open_spell_picker(0); return; }
+    if (c->ch == ACT_POWER)     { ui_open_spell_picker(1); return; }
+    if (c->ch == ACT_MON_LORE)  { ui_open_mon_lore(); return; }
+    if (c->ch == ACT_MSGLOG)    { ui_msg_scroll = 0; rf_ui = RF_UI_MSGLOG; present_all(); return; }
     if (c->ch == ACT_HELP)
     {
         rf_ui = RF_UI_HELP;
@@ -2997,8 +3241,12 @@ static bool rf_handle_keyup(SDL_Keycode sym)
             rf_y_down = 0; rf_y_used = 0; rf_y_wheel_vis = 0;
             if (!was_used && !was_wheel)
             {
-                if (!rf_in_text_screen()) rf_push_char('i'); /* Unified Gear! */
-                else rf_push_char('*');
+                if (!rf_in_text_screen() && !(rf_shop_state.active && !rf_shop_state.subprompt))
+                    ui_open_gear(GEAR_TAB_PACK);
+                else if (rf_shop_state.active && !rf_shop_state.subprompt)
+                    rf_push_char(rf_shop_state.is_home || rf_shop_state.is_museum ? 'd' : 's');
+                else
+                    rf_push_char('*');
             }
             else present_all();
         }
@@ -3019,6 +3267,10 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         present_all();
         return TRUE;
     }
+
+    /* Native Graphical Overlays (Gear, Shop, Char Sheet, Spells, Monster Lore, Msg Log) */
+    if (ui_overlays_handle_keydown(key_sym, is_repeat))
+        return TRUE;
 
     /* ---- Hold-Y Wheel Active ---- */
     if (rf_y_down && rf_ui == RF_UI_NONE && !in_text)
@@ -3192,7 +3444,8 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         if (rf_ui == RF_UI_SYS && (key_sym == SDLK_LEFT || key_sym == SDLK_RIGHT))
         {
             if (list[*psel].ch == ACT_VIEW || list[*psel].ch == ACT_ZOOM ||
-                list[*psel].ch == ACT_MINIMAP || list[*psel].ch == ACT_SFX)
+                list[*psel].ch == ACT_MINIMAP || list[*psel].ch == ACT_TEXTMODE ||
+                list[*psel].ch == ACT_SFX)
             {
                 rf_cmd_run(&list[*psel]);
                 return TRUE;
@@ -3305,8 +3558,15 @@ static bool rf_handle_keydown(SDL_Keycode key_sym, int is_repeat)
         {
             smart_act_t act;
             get_smart_action(&act);
-            if (act.cmd_ch > 0) rf_push_char(act.cmd_ch);
-            if (act.dir_ch > 0) rf_push_char(act.dir_ch);
+            if (act.cmd_ch == ACT_GEAR)
+            {
+                ui_open_gear(GEAR_TAB_FLOOR);
+            }
+            else
+            {
+                if (act.cmd_ch > 0) rf_push_char(act.cmd_ch);
+                if (act.dir_ch > 0) rf_push_char(act.dir_ch);
+            }
         }
         else
         {
@@ -3602,8 +3862,9 @@ static void hook_quit(cptr str)
     clear_glyph_caches();
     if (term_tex)  { SDL_DestroyTexture(term_tex); term_tex = NULL; }
     if (term_surf) { SDL_FreeSurface(term_surf); term_surf = NULL; }
-    if (hud_ttf && hud_ttf != term_ttf) { TTF_CloseFont(hud_ttf); hud_ttf = NULL; }
-    if (term_ttf)  { TTF_CloseFont(term_ttf); term_ttf = NULL; }
+    if (hud_ttf && hud_ttf != term_ttf_8x12) { TTF_CloseFont(hud_ttf); hud_ttf = NULL; }
+    if (term_ttf_8x12) { TTF_CloseFont(term_ttf_8x12); term_ttf_8x12 = NULL; }
+    term_ttf = NULL;
     if (sdl_ren)   { SDL_DestroyRenderer(sdl_ren); sdl_ren = NULL; }
     if (sdl_win)   { SDL_DestroyWindow(sdl_win); sdl_win = NULL; }
     IMG_Quit();
@@ -3674,6 +3935,7 @@ int init_sdl(int argc, char *argv[])
         term_ttf = TTF_OpenFont(font_path, 0);
     }
     if (!term_ttf) quit("Cannot open 8x12xb.fon");
+    term_ttf_8x12 = term_ttf;
     TTF_SizeText(term_ttf, "M", &term_cw, &term_ch);
     if (term_cw <= 0) term_cw = 8;
     if (term_ch <= 0) term_ch = 12;

@@ -1475,8 +1475,25 @@ void shop_ui(shop_ptr shop)
     context.cur = 1;
     _loop(&context);
     shop_set_highlight_slot(0);
+#ifdef RETROFW
+    rf_shop_state.active = FALSE;
+    rf_shop_state.subprompt = FALSE;
+    rf_shop_state.inv = NULL;
+    rf_shop_state.shop = NULL;
+#endif
     store_hack = FALSE;
 }
+
+#ifdef RETROFW
+rf_shop_state_t rf_shop_state = {0};
+int rf_shop_item_price(obj_ptr obj)
+{
+    if (!obj) return 0;
+    if (!rf_shop_state.active || rf_shop_state.is_home || rf_shop_state.is_museum || !rf_shop_state.shop)
+        return obj_value(obj);
+    return _sell_price(rf_shop_state.shop, obj_value(obj));
+}
+#endif
 
 static void _loop(_ui_context_ptr context)
 {
@@ -1510,6 +1527,20 @@ static void _loop(_ui_context_ptr context)
         }
 
         shop_set_highlight_slot(context->cur);
+#ifdef RETROFW
+        rf_shop_state.active = TRUE;
+        rf_shop_state.is_home = FALSE;
+        rf_shop_state.is_museum = FALSE;
+        rf_shop_state.subprompt = FALSE;
+        rf_shop_state.inv = context->shop->inv;
+        rf_shop_state.cur = context->cur;
+        rf_shop_state.top = context->top;
+        rf_shop_state.page_size = context->page_size;
+        rf_shop_state.shop = context->shop;
+        rf_shop_state.owner_purse = context->shop->owner ? context->shop->owner->purse : 0;
+        my_strcpy(rf_shop_state.title, context->shop->type ? context->shop->type->name : "Shop", sizeof(rf_shop_state.title));
+        my_strcpy(rf_shop_state.owner, context->shop->owner ? context->shop->owner->name : "", sizeof(rf_shop_state.owner));
+#endif
         _display(context);
 
         cmd = inkey_special(TRUE);
@@ -1550,6 +1581,9 @@ static void _loop(_ui_context_ptr context)
             }
             continue;
         }
+#ifdef RETROFW
+        rf_shop_state.subprompt = TRUE;
+#endif
         pack_lock();
         if (cmd == '\r' || cmd == '\n')
         {
@@ -1563,6 +1597,10 @@ static void _loop(_ui_context_ptr context)
         {
             switch (cmd) /* cmd is from the player's perspective */
             {
+            case KTRL('B'):
+                if (context->cur >= 1 && context->cur <= max)
+                    _sell_slot(context, context->cur);
+                break;
             case 'g': case 'b': case 'p': _sell(context); break;
             case 'B': _sellout(context->shop); break;
             case 'd': case 's': case '*': _buy(context); break;
