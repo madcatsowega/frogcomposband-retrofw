@@ -2643,6 +2643,7 @@ static void render_overmap_overlay(void)
 }
 
 #include "main-sdl-ui.h"
+#include "main-sdl-birth.h"
 
 static void render_ui_overlay(void)
 {

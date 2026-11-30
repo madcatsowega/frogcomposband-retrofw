@@ -1,7 +1,57 @@
 #include "angband.h"
 #include "randname.h"
+#ifdef RETROFW
+#include "rf_birth.h"
+extern cptr _game_speed_text[GAME_SPEED_MAX];
+#endif
 
 #include <assert.h>
+
+#ifdef RETROFW
+static bool _rf_birth_gui_active(void)
+{
+    return (strcmp(ANGBAND_SYS, "sdl") == 0) ? TRUE : FALSE;
+}
+
+static void _rf_item_init(rf_birth_item_t *it)
+{
+    memset(it, 0, sizeof(*it));
+    it->preview_race_id = -1;
+    it->base_hp = 9999;
+    it->spell_stat = -1;
+}
+
+static void _rf_fill_stats(rf_birth_item_t *it, const s16b stats[MAX_STATS],
+                           int life, int base_hp, int exp, int spell_stat)
+{
+    int k;
+    it->has_stats = 1;
+    for (k = 0; k < MAX_STATS; k++) it->stats[k] = stats[k];
+    it->life = life;
+    it->base_hp = base_hp;
+    it->exp = exp;
+    it->spell_stat = spell_stat;
+}
+
+static void _rf_random_name_into(char *out, int max_len)
+{
+    char tmp[64];
+    if (one_in_(847)) strcpy(tmp, "Epic Space Hero");
+    else if (one_in_(8)) randname_make(RANDNAME_SCROLL, 4 + randint0(3), 5 + damroll(2, 5), tmp, sizeof(tmp), name_sections);
+    else {
+        randname_make(RANDNAME_TOLKIEN, 4 + randint0(3), 5 + damroll(2, 5), tmp, sizeof(tmp), name_sections);
+        if ((strlen(tmp) < 7) && (one_in_(2 * (strlen(tmp) - 1))))
+        {
+            char barrel2[32];
+            randname_make(RANDNAME_TOLKIEN, 4, 14 - strlen(tmp), barrel2, sizeof(barrel2), name_sections);
+            strcat(tmp, "-");
+            strcat(tmp, barrel2);
+        }
+    }
+    tmp[0] = (char)toupper((unsigned char)tmp[0]);
+    my_strcpy(out, tmp, max_len);
+}
+#endif
 
 /************************************************************************
  * Give birth to a new player.
@@ -388,6 +438,9 @@ static bool lukittu = FALSE;
 
 static int _welcome_ui(void)
 {
+#ifdef RETROFW
+    int rf_sel = 1; /* Default to Normal Mode */
+#endif
     /* Mega-Hack */
     werewolf_init();
     beorning_init();
@@ -396,7 +449,75 @@ static int _welcome_ui(void)
     for (;;)
     {
         int cmd;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            rf_birth_item_t *it;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "FROGCOMPOSBAND+", sizeof(m.title));
+            my_strcpy(m.subtitle, "Choose Your Game Mode", sizeof(m.subtitle));
+            my_strcpy(m.hint, "A:Select   X:Help   B:Quit", sizeof(m.hint));
+            m.is_welcome = 1;
+            m.help_cmd = '?';
 
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "Beginner Mode", sizeof(it->label));
+            my_strcpy(it->sublabel, "Streamlined", sizeof(it->sublabel));
+            it->desc = "Guided experience with streamlined races, classes, coffee-break pacing, and no wilderness.";
+            it->cmd = 'b'; it->help_cmd = 'B';
+
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "Normal Mode", sizeof(it->label));
+            my_strcpy(it->sublabel, "Full Campaign", sizeof(it->sublabel));
+            it->desc = "Full FrogComposband: 40+ races, 50+ classes, magic realms, personalities, and the wilderness.";
+            it->cmd = 'n'; it->help_cmd = 'N'; it->is_accent = 1;
+
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "Monster Mode", sizeof(it->label));
+            my_strcpy(it->sublabel, "Evolving Foe", sizeof(it->sublabel));
+            it->desc = "Play as a dungeon monster (Dragon, Demon, Lich, Possessor, Ring...) and evolve into a legend!";
+            it->cmd = 'm'; it->help_cmd = 'M';
+
+            if (previous_char.quick_ok)
+            {
+                it = &m.items[m.count++]; _rf_item_init(it);
+                my_strcpy(it->label, "Quick Start", sizeof(it->label));
+                my_strcpy(it->sublabel, "Last Build", sizeof(it->sublabel));
+                it->desc = "Reuse your previous hero's race, class, personality, magic realms, and stat layout.";
+                it->cmd = 'q'; it->help_cmd = 'Q';
+            }
+            if (game_mode != GAME_MODE_BEGINNER)
+            {
+                it = &m.items[m.count++]; _rf_item_init(it);
+                my_strcpy(it->label, "Birth Options", sizeof(it->label));
+                my_strcpy(it->sublabel, "Rules & Tweaks", sizeof(it->sublabel));
+                it->desc = "Configure birth rules such as auto-roller, preserve artifacts, no-wilderness, and uniques.";
+                it->cmd = '='; it->help_cmd = '?';
+            }
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "View High Scores", sizeof(it->label));
+            my_strcpy(it->sublabel, "Hall of Fame", sizeof(it->sublabel));
+            it->desc = "Inspect past heroes and fallen adventurers in the Hall of Fame.";
+            it->cmd = 's'; it->help_cmd = '?';
+
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "Birth Guide / Help", sizeof(it->label));
+            my_strcpy(it->sublabel, "Manual", sizeof(it->sublabel));
+            it->desc = "Read the FrogComposband character creation manual and beginner tips.";
+            it->cmd = '?'; it->help_cmd = '?';
+
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "Quit to Menu", sizeof(it->label));
+            my_strcpy(it->sublabel, "Exit", sizeof(it->sublabel));
+            it->desc = "Return to the RetroFW launcher.";
+            it->cmd = ESCAPE; it->help_cmd = '?';
+
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
 
         doc_insert(_doc,
@@ -435,6 +556,9 @@ static int _welcome_ui(void)
                          "to receive help on Beginner Mode.</indent>");
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == '?')
             doc_display_help("birth.txt", NULL /*"Welcome"*/);
         else if (cmd == '!')
@@ -606,11 +730,132 @@ static int _beginner_classes[] = {
 
 static int _race_class_ui(void)
 {
+#ifdef RETROFW
+    int rf_sel = 0;
+#endif
     if (!lukittu) bump_numeral(player_name, 1);
     lukittu = TRUE;
     for (;;)
     {
         int cmd;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            rf_birth_item_t *it;
+            race_t *race_ptr = get_race();
+            class_t *class_ptr = get_class();
+            personality_ptr pers_ptr = get_personality();
+            char val[44];
+
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHARACTER BUILDER", sizeof(m.title));
+            my_strcpy(m.subtitle, "Customize your hero, then press Start or pick Continue.", sizeof(m.subtitle));
+            my_strcpy(m.hint, "A:Edit  Start:Stats  Y:RandName  X:Help  B:Back", sizeof(m.hint));
+            m.start_cmd = '\r';
+            m.y_cmd = '*';
+            m.help_cmd = '?';
+            m.select_cmd = (game_mode != GAME_MODE_BEGINNER) ? '=' : 0;
+
+            /* Race */
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "Race", sizeof(it->label));
+            if (race_ptr->subname)
+                sprintf(val, "%s", (game_mode == GAME_MODE_MONSTER) ? race_ptr->subname : race_ptr->name);
+            else
+                my_strcpy(val, race_ptr->name, sizeof(val));
+            my_strcpy(it->sublabel, val, sizeof(it->sublabel));
+            it->desc = race_ptr->subdesc ? race_ptr->subdesc : race_ptr->desc;
+            it->preview_race_id = p_ptr->prace;
+            it->cmd = 'r'; it->help_cmd = 'R';
+
+            /* Class (non-Monster) */
+            if (game_mode != GAME_MODE_MONSTER)
+            {
+                it = &m.items[m.count++]; _rf_item_init(it);
+                my_strcpy(it->label, "Class", sizeof(it->label));
+                my_strcpy(it->sublabel, class_ptr->name, sizeof(it->sublabel));
+                it->desc = class_ptr->subdesc ? class_ptr->subdesc : class_ptr->desc;
+                it->cmd = 'c'; it->help_cmd = 'C';
+            }
+
+            /* Magic Realm (if applicable) */
+            if ((game_mode == GAME_MODE_MONSTER && p_ptr->dragon_realm) ||
+                (game_mode != GAME_MODE_MONSTER && p_ptr->realm1))
+            {
+                it = &m.items[m.count++]; _rf_item_init(it);
+                my_strcpy(it->label, "Magic Realm", sizeof(it->label));
+                if (p_ptr->dragon_realm)
+                {
+                    dragon_realm_ptr dr = dragon_get_realm(p_ptr->dragon_realm);
+                    my_strcpy(it->sublabel, dr->name, sizeof(it->sublabel));
+                    it->desc = dr->desc;
+                }
+                else
+                {
+                    if (p_ptr->realm2)
+                        sprintf(val, "%s/%s", realm_names[p_ptr->realm1], realm_names[p_ptr->realm2]);
+                    else
+                        my_strcpy(val, realm_names[p_ptr->realm1], sizeof(val));
+                    my_strcpy(it->sublabel, val, sizeof(it->sublabel));
+                    it->desc = "Change your primary or secondary spellcasting realm.";
+                }
+                it->cmd = 'm'; it->help_cmd = 'M';
+            }
+
+            /* Personality (non-Beginner) */
+            if (game_mode != GAME_MODE_BEGINNER)
+            {
+                it = &m.items[m.count++]; _rf_item_init(it);
+                my_strcpy(it->label, "Personality", sizeof(it->label));
+                my_strcpy(it->sublabel, pers_ptr->name, sizeof(it->sublabel));
+                it->desc = pers_ptr->desc;
+                it->cmd = 'p'; it->help_cmd = 'P';
+            }
+
+            /* Continue to Stats CTA */
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "-> Continue to Stats", sizeof(it->label));
+            my_strcpy(it->sublabel, "Point-Buy", sizeof(it->sublabel));
+            it->desc = "Proceed to the graphical Point-Buy screen to customize starting attributes and begin play!";
+            it->cmd = '\r'; it->help_cmd = '?'; it->is_accent = 1;
+
+            /* Name */
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "Character Name", sizeof(it->label));
+            my_strcpy(it->sublabel, player_name, sizeof(it->sublabel));
+            it->desc = "Open the handheld keyboard or press Y anytime to generate a random fantasy name.";
+            it->cmd = 'n'; it->help_cmd = 'N';
+
+            /* Sex */
+            it = &m.items[m.count++]; _rf_item_init(it);
+            my_strcpy(it->label, "Sex", sizeof(it->label));
+            my_strcpy(it->sublabel, sex_info[p_ptr->psex].title, sizeof(it->sublabel));
+            it->desc = "Press A to toggle Male or Female.";
+            it->cmd = 's'; it->help_cmd = '?';
+
+            /* Game Speed */
+            if (game_mode != GAME_MODE_BEGINNER)
+            {
+                int spd = (coffee_break < GAME_SPEED_MAX) ? (int)coffee_break : 0;
+                it = &m.items[m.count++]; _rf_item_init(it);
+                my_strcpy(it->label, "Game Speed", sizeof(it->label));
+                my_strcpy(it->sublabel, _game_speed_text[spd], sizeof(it->sublabel));
+                it->desc = "Normal (full campaign), Coffee-Break (brisker dungeons), or Instant Coffee (short run).";
+                it->cmd = 'g'; it->help_cmd = 'G';
+
+                it = &m.items[m.count++]; _rf_item_init(it);
+                my_strcpy(it->label, "Birth Options", sizeof(it->label));
+                my_strcpy(it->sublabel, "Rules", sizeof(it->sublabel));
+                it->desc = "Adjust optional birth settings before starting your adventure.";
+                it->cmd = '='; it->help_cmd = '?';
+            }
+
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_ptr cols[2];
 
         doc_clear(_doc);
@@ -656,6 +901,9 @@ static int _race_class_ui(void)
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         switch (cmd)
         {
         case '\r':
@@ -793,10 +1041,42 @@ static void _split_pers_ui(byte _old)
 {
     byte laskuri = 0, _status[MAX_PERSONALITIES] = {0};
     vec_ptr v = _pers_choices(TRUE);
+#ifdef RETROFW
+    int rf_sel = 0;
+#endif
     split_copy_status(_status, FALSE);
     for (;;)
     {
-        int cmd, i, split = vec_length(v) + 1;
+        int cmd, i;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "SPLIT PERSONALITY (2+)", sizeof(m.title));
+            my_strcpy(m.hint, "A:Toggle  Start:Accept  Y:Random  X:Help  B:Cancel", sizeof(m.hint));
+            m.start_cmd = '\r';
+            m.y_cmd = '*';
+            m.help_cmd = '?';
+            for (i = 0; i < vec_length(v) && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                personality_ptr pers_ptr = vec_get(v, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, pers_ptr->name, sizeof(it->label));
+                it->desc = pers_ptr->desc;
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_toggle = 1;
+                it->toggled = _status[pers_ptr->id] ? 1 : 0;
+                _rf_fill_stats(it, pers_ptr->stats, pers_ptr->life, 9999, pers_ptr->exp, -1);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
+        int split = vec_length(v) + 1;
         doc_ptr cols[2];
 
         doc_clear(_doc);
@@ -830,6 +1110,9 @@ static void _split_pers_ui(byte _old)
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
 
         if ((cmd == '\r') || (cmd == ESCAPE))
         {
@@ -900,9 +1183,39 @@ static void _pers_ui(void)
 {
     byte _old = p_ptr->personality;
     vec_ptr v = _pers_choices(FALSE);
+#ifdef RETROFW
+    int rf_sel = -1;
+#endif
     for (;;)
     {
-        int cmd, i, split = vec_length(v) + 1;
+        int cmd, i;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE PERSONALITY", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random  L/R:Page", sizeof(m.hint));
+            m.y_cmd = '*';
+            m.help_cmd = '?';
+            for (i = 0; i < vec_length(v) && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                personality_ptr pers_ptr = vec_get(v, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, pers_ptr->name, sizeof(it->label));
+                it->desc = pers_ptr->desc;
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_current = (pers_ptr->id == p_ptr->personality) ? 1 : 0;
+                _rf_fill_stats(it, pers_ptr->stats, pers_ptr->life, 9999, pers_ptr->exp, -1);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
+        int split = vec_length(v) + 1;
         doc_ptr cols[2];
 
         doc_clear(_doc);
@@ -936,6 +1249,9 @@ static void _pers_ui(void)
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
 
         if (cmd == ESCAPE) break;
         else if (cmd == '\t') _inc_rcp_state();
@@ -1064,10 +1380,46 @@ static void _race_group_ui(void)
         vec_free(races);
     }
 
+#ifdef RETROFW
+    {
+    int rf_sel = 0;
+#endif
     for (;;)
     {
         int cmd;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE RACE GROUP", sizeof(m.title));
+            my_strcpy(m.subtitle, "Select a lineage group to browse playable races with live sprite & stat previews.", sizeof(m.subtitle));
+            my_strcpy(m.hint, "A:Open Group  B:Back  X:Help  Y:Random", sizeof(m.hint));
+            m.y_cmd = '*';
+            m.help_cmd = '?';
+            for (i = 0; i < vec_length(groups) && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                b_race_group_ptr g_ptr = vec_get(groups, i);
+                vec_ptr rv = _get_races_aux(g_ptr->ids);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, g_ptr->name, sizeof(it->label));
+                sprintf(it->sublabel, "%d race%s", vec_length(rv), vec_length(rv) == 1 ? "" : "s");
+                if (vec_length(rv) > 0)
+                {
+                    race_t *first_r = vec_get(rv, 0);
+                    it->preview_race_id = first_r->id;
+                    it->desc = first_r->desc;
+                }
+                it->cmd = I2A(i);
+                it->help_cmd = '?';
+                vec_free(rv);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -1081,6 +1433,9 @@ static void _race_group_ui(void)
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
 
         if (cmd == ESCAPE) break;
         else if (cmd == '\t') _inc_rcp_state();
@@ -1098,6 +1453,9 @@ static void _race_group_ui(void)
             }
         }
     }
+#ifdef RETROFW
+    }
+#endif
     vec_free(groups);
 }
 
@@ -1105,10 +1463,42 @@ static int _race_ui(int ids[])
 {
     vec_ptr v = _get_races_aux(ids);
     int     result = UI_NONE;
+#ifdef RETROFW
+    int     rf_sel = -1;
+#endif
 
     while (result == UI_NONE)
     {
-        int cmd, i, split = vec_length(v) + 1;
+        int cmd, i;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE YOUR RACE", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random  L/R:Page", sizeof(m.hint));
+            m.y_cmd = '*';
+            m.help_cmd = '?';
+            for (i = 0; i < vec_length(v) && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                race_t *race_ptr = vec_get(v, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, race_ptr->name, sizeof(it->label));
+                sprintf(it->sublabel, "HP:%d%% XP:%d%%", race_ptr->life, race_ptr->exp);
+                it->desc = race_ptr->desc;
+                it->preview_race_id = race_ptr->id;
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_current = (race_ptr->id == p_ptr->prace) ? 1 : 0;
+                _rf_fill_stats(it, race_ptr->stats, race_ptr->life, race_ptr->base_hp, race_ptr->exp, -1);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
+        int split = vec_length(v) + 1;
         doc_ptr cols[2];
 
         doc_clear(_doc);
@@ -1142,6 +1532,9 @@ static int _race_ui(int ids[])
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
 
         if (cmd == ESCAPE) result = UI_CANCEL;
         else if (cmd == '\t') _inc_rcp_state();
@@ -1238,9 +1631,41 @@ static int _subrace_ui(void)
 
 static int _subrace_ui_aux(int ct, cptr desc, cptr help, cptr topic)
 {
+#ifdef RETROFW
+    int rf_sel = -1;
+#endif
     for (;;)
     {
-        int cmd, i, split = ct + 1;
+        int cmd, i;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            sprintf(m.title, "%.44s", desc ? desc : "CHOOSE SUBRACE");
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random  L/R:Page", sizeof(m.hint));
+            m.y_cmd = '*';
+            m.help_cmd = '?';
+            for (i = 0; i < ct && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                race_t *race_ptr = get_race_aux(p_ptr->prace, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, race_ptr->subname ? race_ptr->subname : race_ptr->name, sizeof(it->label));
+                sprintf(it->sublabel, "HP:%d%% XP:%d%%", race_ptr->life, race_ptr->exp);
+                it->desc = race_ptr->subdesc ? race_ptr->subdesc : race_ptr->desc;
+                it->preview_race_id = p_ptr->prace;
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_current = (i == p_ptr->psubrace) ? 1 : 0;
+                _rf_fill_stats(it, race_ptr->stats, race_ptr->life, race_ptr->base_hp, race_ptr->exp, -1);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
+        int split = ct + 1;
         doc_ptr cols[2];
 
         cols[0] = doc_alloc(30);
@@ -1273,6 +1698,9 @@ static int _subrace_ui_aux(int ct, cptr desc, cptr help, cptr topic)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == ESCAPE) return UI_CANCEL;
         else if (cmd == '\t') _inc_rcp_state();
         else if (cmd == '=') _birth_options();
@@ -1372,9 +1800,46 @@ static void _class_group_ui(void)
         vec_free(classes);
     }
 
+#ifdef RETROFW
+    {
+    int rf_sel = 0;
+#endif
     for (;;)
     {
-        int cmd, split = vec_length(groups) + 1;
+        int cmd;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE CLASS GROUP", sizeof(m.title));
+            my_strcpy(m.subtitle, "Pick a playstyle archetype to browse compatible classes.", sizeof(m.subtitle));
+            my_strcpy(m.hint, "A:Open Group  B:Back  X:Help  Y:Random  L/R:Page", sizeof(m.hint));
+            m.y_cmd = '*';
+            m.help_cmd = '?';
+            for (i = 0; i < vec_length(groups) && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                _class_group_ptr g_ptr = vec_get(groups, i);
+                vec_ptr cv = _get_classes_aux(g_ptr->ids);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, g_ptr->name, sizeof(it->label));
+                sprintf(it->sublabel, "%d class%s", vec_length(cv), vec_length(cv) == 1 ? "" : "es");
+                if (vec_length(cv) > 0)
+                {
+                    class_t *first_c = vec_get(cv, 0);
+                    it->desc = first_c->desc;
+                }
+                it->cmd = I2A(i);
+                it->help_cmd = '?';
+                vec_free(cv);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
+        int split = vec_length(groups) + 1;
         doc_ptr cols[2];
 
         cols[0] = doc_alloc(30);
@@ -1404,6 +1869,9 @@ static void _class_group_ui(void)
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
 
         if (cmd == ESCAPE) break;
         else if (cmd == '\t') _inc_rcp_state();
@@ -1422,6 +1890,9 @@ static void _class_group_ui(void)
             }
         }
     }
+#ifdef RETROFW
+    }
+#endif
     vec_free(groups);
 }
 
@@ -1429,10 +1900,48 @@ static int _class_ui(int ids[])
 {
     vec_ptr v = _get_classes_aux(ids);
     int     result = UI_NONE;
+#ifdef RETROFW
+    int     rf_sel = -1;
+#endif
 
     while (result == UI_NONE)
     {
-        int cmd, i, split = vec_length(v) + 1;
+        int cmd, i;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE YOUR CLASS", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random  L/R:Page", sizeof(m.hint));
+            m.y_cmd = '*';
+            m.help_cmd = '?';
+            for (i = 0; i < vec_length(v) && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                class_t *class_ptr = vec_get(v, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                int sp = -1;
+                _rf_item_init(it);
+                my_strcpy(it->label, class_ptr->name, sizeof(it->label));
+                if (class_ptr->caster_info && class_ptr->id != CLASS_DISCIPLE)
+                {
+                    caster_info *ci = class_ptr->caster_info();
+                    if (ci && ci->which_stat >= 0 && ci->which_stat < MAX_STATS)
+                        sp = ci->which_stat;
+                }
+                sprintf(it->sublabel, "HP:%d%% XP:%d%%", class_ptr->life, class_ptr->exp);
+                it->desc = class_ptr->desc;
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_current = (class_ptr->id == p_ptr->pclass) ? 1 : 0;
+                _rf_fill_stats(it, class_ptr->stats, class_ptr->life, class_ptr->base_hp, class_ptr->exp, sp);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
+        int split = vec_length(v) + 1;
         doc_ptr cols[2];
 
         doc_clear(_doc);
@@ -1466,6 +1975,9 @@ static int _class_ui(int ids[])
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
 
         if (cmd == ESCAPE) result = UI_CANCEL;
         else if (cmd == '\t') _inc_rcp_state();
@@ -1544,11 +2056,37 @@ static int _subclass_ui(void)
 
 static int _warlock_ui(void)
 {
+#ifdef RETROFW
+    int rf_sel = -1;
+#endif
     assert(p_ptr->pclass == CLASS_WARLOCK);
     for (;;)
     {
         int cmd, i;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE WARLOCK PACT", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random", sizeof(m.hint));
+            m.y_cmd = '*'; m.help_cmd = '?';
+            for (i = 0; i < WARLOCK_MAX && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                class_t *class_ptr = get_class_aux(p_ptr->pclass, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, class_ptr->subname ? class_ptr->subname : class_ptr->name, sizeof(it->label));
+                it->desc = class_ptr->subdesc ? class_ptr->subdesc : class_ptr->desc;
+                it->cmd = I2A(i); it->help_cmd = toupper(I2A(i));
+                it->is_current = (p_ptr->psubclass == i) ? 1 : 0;
+                _rf_fill_stats(it, class_ptr->stats, class_ptr->life, class_ptr->base_hp, class_ptr->exp, A_CHR);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -1567,6 +2105,9 @@ static int _warlock_ui(void)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == ESCAPE) return UI_CANCEL;
         else if (cmd == '\t') _inc_rcp_state();
         else if (cmd == '=') _birth_options();
@@ -1596,11 +2137,37 @@ static int _warlock_ui(void)
 
 static int _weaponmaster_ui(void)
 {
+#ifdef RETROFW
+    int rf_sel = -1;
+#endif
     assert(p_ptr->pclass == CLASS_WEAPONMASTER);
     for (;;)
     {
         int cmd, i;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "WEAPONMASTER SPECIALITY", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random  L/R:Page", sizeof(m.hint));
+            m.y_cmd = '*'; m.help_cmd = '?';
+            for (i = 0; i < WEAPONMASTER_MAX && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                class_t *class_ptr = get_class_aux(p_ptr->pclass, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, class_ptr->subname ? class_ptr->subname : class_ptr->name, sizeof(it->label));
+                it->desc = class_ptr->subdesc ? class_ptr->subdesc : class_ptr->desc;
+                it->cmd = I2A(i); it->help_cmd = toupper(I2A(i));
+                it->is_current = (p_ptr->psubclass == i) ? 1 : 0;
+                _rf_fill_stats(it, class_ptr->stats, class_ptr->life, class_ptr->base_hp, class_ptr->exp, -1);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -1619,6 +2186,9 @@ static int _weaponmaster_ui(void)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == ESCAPE) return UI_CANCEL;
         else if (cmd == '\t') _inc_rcp_state();
         else if (cmd == '=') _birth_options();
@@ -1648,11 +2218,37 @@ static int _weaponmaster_ui(void)
 
 static int _devicemaster_ui(void)
 {
+#ifdef RETROFW
+    int rf_sel = -1;
+#endif
     assert(p_ptr->pclass == CLASS_DEVICEMASTER);
     for (;;)
     {
         int cmd, i;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "DEVICEMASTER SPECIALITY", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random", sizeof(m.hint));
+            m.y_cmd = '*'; m.help_cmd = '?';
+            for (i = 0; i < DEVICEMASTER_MAX && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                class_t *class_ptr = get_class_aux(p_ptr->pclass, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, class_ptr->subname ? class_ptr->subname : class_ptr->name, sizeof(it->label));
+                it->desc = class_ptr->subdesc ? class_ptr->subdesc : class_ptr->desc;
+                it->cmd = I2A(i); it->help_cmd = '?';
+                it->is_current = (p_ptr->psubclass == i) ? 1 : 0;
+                _rf_fill_stats(it, class_ptr->stats, class_ptr->life, class_ptr->base_hp, class_ptr->exp, -1);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -1670,6 +2266,9 @@ static int _devicemaster_ui(void)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == ESCAPE) return UI_CANCEL;
         else if (cmd == '\t') _inc_rcp_state();
         else if (cmd == '=') _birth_options();
@@ -1690,11 +2289,37 @@ static int _devicemaster_ui(void)
 
 static int _gray_mage_ui(void)
 {
+#ifdef RETROFW
+    int rf_sel = -1;
+#endif
     assert(p_ptr->pclass == CLASS_GRAY_MAGE);
     for (;;)
     {
         int cmd, i;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "GRAY-MAGE BIAS", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random", sizeof(m.hint));
+            m.y_cmd = '*'; m.help_cmd = '?';
+            for (i = 0; i < GRAY_MAGE_MAX && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                class_t *class_ptr = get_class_aux(p_ptr->pclass, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, class_ptr->subname ? class_ptr->subname : class_ptr->name, sizeof(it->label));
+                it->desc = class_ptr->subdesc ? class_ptr->subdesc : class_ptr->desc;
+                it->cmd = I2A(i); it->help_cmd = '?';
+                it->is_current = (p_ptr->psubclass == i) ? 1 : 0;
+                _rf_fill_stats(it, class_ptr->stats, class_ptr->life, class_ptr->base_hp, class_ptr->exp, A_INT);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -1712,6 +2337,9 @@ static int _gray_mage_ui(void)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == ESCAPE) return UI_CANCEL;
         else if (cmd == '\t') _inc_rcp_state();
         else if (cmd == '=') _birth_options();
@@ -1744,6 +2372,9 @@ static int _random_patron(void)
 
 static int _patron_ui(void)
 {
+#ifdef RETROFW
+    int rf_sel = -1;
+#endif
     for (;;)
     {
         int cmd, i, alku = 0, loppu = MAX_CHAOS_PATRON;
@@ -1755,7 +2386,35 @@ static int _patron_ui(void)
             p_ptr->realm1 = REALM_NONE;
             p_ptr->realm2 = REALM_NONE;
         }
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, (p_ptr->pclass == CLASS_DISCIPLE) ? "CHOOSE PURPLE PATRON" : "CHOOSE CHAOS PATRON", sizeof(m.title));
+            my_strcpy(m.subtitle, "Your patron bestows rewards, mutations, and quests as you gain levels.", sizeof(m.subtitle));
+            my_strcpy(m.hint, "A:Select  B:Back  Y:Random  L/R:Page", sizeof(m.hint));
+            m.y_cmd = '*';
+            for (i = alku; i < loppu && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, chaos_patrons[i], sizeof(it->label));
+                it->cmd = I2A(i - alku);
+                if (p_ptr->pclass == CLASS_DISCIPLE)
+                {
+                    class_t *cp = get_class_aux(p_ptr->pclass, i);
+                    it->desc = cp->subdesc ? cp->subdesc : cp->desc;
+                    it->help_cmd = toupper(I2A(i - alku));
+                    _rf_fill_stats(it, cp->stats, cp->life, cp->base_hp, cp->exp, -1);
+                }
+                it->is_current = (p_ptr->chaos_patron == i) ? 1 : 0;
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -1772,6 +2431,9 @@ static int _patron_ui(void)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == '\t') _inc_rcp_state();
         else if (cmd == '=') _birth_options();
         else if (cmd == ESCAPE) return UI_CANCEL;
@@ -1812,9 +2474,39 @@ cptr _game_speed_text[GAME_SPEED_MAX] = {
 
 static int _speed_ui(void)
 {
+#ifdef RETROFW
+    int rf_sel = -1;
+#endif
     for (;;)
     {
         int i, cmd;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            static const char *spd_desc[GAME_SPEED_MAX] = {
+                "Classic full-length FrogComposband campaign with full wilderness, towns, and deep dungeons.",
+                "Brisker pacing: faster leveling, shorter dungeons, and quicker progression for handheld sessions.",
+                "Turbo-paced short game designed for rapid runs from level 1 to endgame."
+            };
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE GAME SPEED", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help", sizeof(m.hint));
+            for (i = 0; i < GAME_SPEED_MAX; i++)
+            {
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, _game_speed_text[i], sizeof(it->label));
+                it->desc = spd_desc[i];
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_current = (coffee_break == i) ? 1 : 0;
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -1826,6 +2518,9 @@ static int _speed_ui(void)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == '\t') _inc_rcp_state();
         else if (cmd == '=') _birth_options();
         else if (cmd == ESCAPE) return UI_CANCEL;
@@ -1876,10 +2571,37 @@ static int _realm1_ui(void)
     }
     choices[ct] = -1;
 
+#ifdef RETROFW
+    {
+    int rf_sel = -1;
+#endif
     for (;;)
     {
         int cmd;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "PRIMARY MAGIC REALM", sizeof(m.title));
+            my_strcpy(m.subtitle, "Select your main school of magic. Press X to read the full spellbook overview.", sizeof(m.subtitle));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Realm Help  Y:Random", sizeof(m.hint));
+            m.y_cmd = '*'; m.help_cmd = '?';
+            for (i = 0; i < ct && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                int id = choices[i];
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, realm_names[id], sizeof(it->label));
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_current = (id == p_ptr->realm1) ? 1 : 0;
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -1898,6 +2620,9 @@ static int _realm1_ui(void)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == ESCAPE)
             return UI_CANCEL;
         else if (cmd == '=')
@@ -1933,6 +2658,9 @@ static int _realm1_ui(void)
             }
         }
     }
+#ifdef RETROFW
+    }
+#endif
 }
 
 static int _realm2_ui(void)
@@ -1963,10 +2691,37 @@ static int _realm2_ui(void)
     }
     choices[ct] = -1;
 
+#ifdef RETROFW
+    {
+    int rf_sel = -1;
+#endif
     for (;;)
     {
         int cmd;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "SECONDARY MAGIC REALM", sizeof(m.title));
+            my_strcpy(m.subtitle, "Select a second school of magic to complement your primary realm.", sizeof(m.subtitle));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Realm Help  Y:Random", sizeof(m.hint));
+            m.y_cmd = '*'; m.help_cmd = '?';
+            for (i = 0; i < ct && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                int id = choices[i];
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, realm_names[id], sizeof(it->label));
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_current = (id == p_ptr->realm2) ? 1 : 0;
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -1985,6 +2740,9 @@ static int _realm2_ui(void)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == ESCAPE)
             return UI_CANCEL;
         else if (cmd == '=')
@@ -2013,6 +2771,9 @@ static int _realm2_ui(void)
             }
         }
     }
+#ifdef RETROFW
+    }
+#endif
 }
 
 /************************************************************************
@@ -2021,10 +2782,46 @@ static int _realm2_ui(void)
 
 static void _mon_race_group_ui(void)
 {
+#ifdef RETROFW
+    int rf_sel = 0;
+#endif
     for (;;)
     {
         int cmd, i;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE MONSTER GROUP", sizeof(m.title));
+            my_strcpy(m.subtitle, "Select a monster family to evolve from humble beginnings into a terror!", sizeof(m.subtitle));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random  L/R:Page", sizeof(m.hint));
+            m.y_cmd = '*'; m.help_cmd = '?';
+            for (i = 0; i < B_MAX_MON_RACE_GROUPS && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                b_race_group_ptr g_ptr = &b_mon_race_groups[i];
+                int cnt = _count(g_ptr->ids);
+                race_t *first_r = (cnt > 0) ? get_race_aux(g_ptr->ids[0], 0) : NULL;
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, g_ptr->name, sizeof(it->label));
+                if (cnt == 1) my_strcpy(it->sublabel, "Direct", sizeof(it->sublabel));
+                else sprintf(it->sublabel, "%d races", cnt);
+                if (first_r)
+                {
+                    it->preview_race_id = first_r->id;
+                    it->desc = first_r->desc;
+                    if (cnt == 1)
+                        _rf_fill_stats(it, first_r->stats, first_r->life, first_r->base_hp, first_r->exp, -1);
+                }
+                it->cmd = I2A(i);
+                it->help_cmd = '?';
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -2038,6 +2835,9 @@ static void _mon_race_group_ui(void)
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
 
         if (cmd == ESCAPE) break;
         else if (cmd == '\t') _inc_rcp_state();
@@ -2087,10 +2887,41 @@ static void _mon_race_group_ui(void)
 
 static int _mon_race_ui(int ids[])
 {
+#ifdef RETROFW
+    int rf_sel = -1;
+#endif
     for (;;)
     {
         int cmd, i, ct = 0;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE MONSTER RACE", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random", sizeof(m.hint));
+            m.y_cmd = '*'; m.help_cmd = '?';
+            for (i = 0; ids[i] != -1 && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                int id = ids[i];
+                race_t *race_ptr = get_race_aux(id, 0);
+                rf_birth_item_t *it = &m.items[m.count++];
+                ct++;
+                _rf_item_init(it);
+                my_strcpy(it->label, race_ptr->name, sizeof(it->label));
+                sprintf(it->sublabel, "HP:%d%% XP:%d%%", race_ptr->life, race_ptr->exp);
+                it->desc = race_ptr->desc;
+                it->preview_race_id = id;
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_current = (id == p_ptr->prace) ? 1 : 0;
+                _rf_fill_stats(it, race_ptr->stats, race_ptr->life, race_ptr->base_hp, race_ptr->exp, -1);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -2118,6 +2949,9 @@ static int _mon_race_ui(int ids[])
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
 
         if (cmd == ESCAPE) return UI_CANCEL;
         else if (cmd == '\t') _inc_rcp_state();
@@ -2236,10 +3070,40 @@ static int _dragon_realm_ui(void)
     }
     assert(vec_length(v));
 
+#ifdef RETROFW
+    {
+    int rf_sel = -1;
+#endif
     while (rc == UI_NONE)
     {
         int cmd, i;
-
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            rf_birth_menu_t m;
+            memset(&m, 0, sizeof(m));
+            my_strcpy(m.title, "CHOOSE DRAGON REALM", sizeof(m.title));
+            my_strcpy(m.hint, "A:Select  B:Back  X:Help  Y:Random", sizeof(m.hint));
+            m.y_cmd = '*'; m.help_cmd = '?';
+            for (i = 0; i < vec_length(v) && m.count < RF_BIRTH_MAX_ITEMS; i++)
+            {
+                dragon_realm_ptr realm = vec_get(v, i);
+                rf_birth_item_t *it = &m.items[m.count++];
+                _rf_item_init(it);
+                my_strcpy(it->label, realm->name, sizeof(it->label));
+                sprintf(it->sublabel, "HP:%d%% XP:%d%%", realm->life, realm->exp);
+                it->desc = realm->desc;
+                it->preview_race_id = p_ptr->prace;
+                it->cmd = I2A(i);
+                it->help_cmd = toupper(I2A(i));
+                it->is_current = (realm->id == p_ptr->dragon_realm) ? 1 : 0;
+                _rf_fill_stats(it, realm->stats, realm->life, 9999, realm->exp, realm->spell_stat);
+            }
+            cmd = rf_birth_menu(&m, &rf_sel);
+        }
+        else
+        {
+#endif
         doc_clear(_doc);
         _race_class_top(_doc);
 
@@ -2261,6 +3125,9 @@ static int _dragon_realm_ui(void)
         _sync_term(_doc);
 
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
 
         if (cmd == ESCAPE) rc = UI_CANCEL;
         else if (cmd == '\t') _inc_rcp_state();
@@ -2288,6 +3155,9 @@ static int _dragon_realm_ui(void)
             }
         }
     }
+#ifdef RETROFW
+    }
+#endif
 
     vec_free(v);
     return rc;
@@ -2352,6 +3222,9 @@ static int _stats_ui(void)
     race_t         *race_ptr = get_race();
     class_t        *class_ptr = get_class();
     personality_ptr pers_ptr = get_personality();
+#ifdef RETROFW
+    int             rf_sel = 0;
+#endif
 
     /* Initialize stats with reasonable defaults.
        If the user backs up and changes their class,
@@ -2363,6 +3236,25 @@ static int _stats_ui(void)
     for (;;)
     {
         int cmd, score, i;
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            score = _stats_score();
+            cmd = rf_birth_stats_ui(_stat_points, _MAX_SCORE, &rf_sel);
+            if ((cmd & 0xF000) == 0x1000)
+            {
+                _stat_dec(cmd & 0xFF);
+                continue;
+            }
+            if ((cmd & 0xF000) == 0x2000)
+            {
+                _stat_inc(cmd & 0xFF);
+                continue;
+            }
+        }
+        else
+        {
+#endif
         doc_ptr cols[2];
 
         cols[0] = doc_alloc(32);
@@ -2420,6 +3312,9 @@ static int _stats_ui(void)
 
         _sync_term(_doc);
         cmd = _inkey();
+#ifdef RETROFW
+        }
+#endif
         if (cmd == '\r' && score <= _MAX_SCORE)
         {
             _birth_finalize();
@@ -3121,9 +4016,19 @@ static void _change_name(void)
     {
         char tmp[64];
         strcpy(tmp, player_name);
-        Term_gotoxy(7, 0); /* Hack */
-        if (askfor(tmp, PY_NAME_LEN))
-            strcpy(player_name, tmp);
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            if (rf_birth_edit_name(tmp, PY_NAME_LEN, _rf_random_name_into))
+                strcpy(player_name, tmp);
+        }
+        else
+#endif
+        {
+            Term_gotoxy(7, 0); /* Hack */
+            if (askfor(tmp, PY_NAME_LEN))
+                strcpy(player_name, tmp);
+        }
         if (0 == strlen(player_name))
             strcpy(player_name, "PLAYER");
     }
@@ -3374,13 +4279,27 @@ static void _birth_finalize(void)
     if ((!coffee_break) && (ironman_downward))
     {
         if (thrall_mode) ironman_downward = FALSE; /* We start in R'lyeh... */
+#ifdef RETROFW
+        else if (_rf_birth_gui_active()
+                 ? !rf_birth_confirm("IRONMAN STAIRS", "Really play with ironman downward-only stairs in Normal speed?")
+                 : !get_check("Really play with ironman stairs? "))
+#else
         else if (!get_check("Really play with ironman stairs? "))
+#endif
         {
             ironman_downward = FALSE;
         }
     }
     if ((!coffee_break) && (no_wilderness))
     {
+#ifdef RETROFW
+        if (_rf_birth_gui_active())
+        {
+            if (!rf_birth_confirm("NO WILDERNESS", "Normal speed is designed for the wilderness, towns, and dungeons. Really play with No Wilderness?"))
+                no_wilderness = FALSE;
+        }
+        else
+#endif
         if (!get_check("Really play with no wilderness? (This option and Normal game speed are not intended to be used together.) "))
         {
             no_wilderness = FALSE;
@@ -3389,7 +4308,6 @@ static void _birth_finalize(void)
         {
             Term_clear();
             if (msg_prompt("The No Wilderness option is intended for coffee-break mode <color:v>only</color><color:w>. Normal game speed is balanced entirely around the presence of a</color> <color:G>wilderness</color> <color:w>and the</color> <color:B>many towns</color> and <color:B>dungeons</color> that come with it, while the no-wilderness option is balanced around the</color> <color:U>coffee-break</color> <color:w>and</color> <color:U>instant-coffee</color> <color:w>modes. Trying to combine Normal speed with the lack of a wilderness will make the game very <color:r>tedious</color> and <color:r>repetitive</color>, and you will miss out on much of what should make FrogComposband unique, enjoyable and engaging.\n\n</color><color:v>REALLY</color> <color:w>play with no wilderness?</color> <color:y>[y/n]</color>", "ny", PROMPT_DEFAULT) != 'y')
-//        else if (!get_check("REALLY? (The no-wilderness option is intended for coffee-break mode only.)"))
             {
                 no_wilderness = FALSE;
             }
@@ -3398,7 +4316,13 @@ static void _birth_finalize(void)
 
     if ((reduce_uniques) && (coffee_break != SPEED_INSTA_COFFEE) && (reduce_uniques_pct == 60))
     {
+#ifdef RETROFW
+        if (_rf_birth_gui_active()
+            ? !rf_birth_confirm("REDUCE UNIQUES", "Really reduce the number of uniques by 40%?")
+            : !get_check("Really reduce number of uniques by 40%? "))
+#else
         if (!get_check("Really reduce number of uniques by 40%? "))
+#endif
         {
             reduce_uniques = FALSE;
             reduce_uniques_pct = 100;
